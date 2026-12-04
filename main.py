@@ -1,4 +1,5 @@
 import hashlib
+import html
 import io
 import json
 import secrets
@@ -7,6 +8,7 @@ import sqlite3
 import time
 import urllib.error
 import urllib.request
+from collections import defaultdict
 from datetime import datetime
 from typing import Optional
 
@@ -16,15 +18,43 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fpdf import FPDF
 from pydantic import BaseModel
 
-app = FastAPI(title="Yagona Bank API — Anti-Fraud P2P")
+app = FastAPI(title="Yagona Bank API — Hardened Security")
 
 DB_PATH = "bank.db"
 SALT = "yagona_bank_2026_sec"
+SESSION_TTL_SECONDS = 600  # 10 daqiqa harakatsizlikdan so'ng sessiya tugaydi
+WEAK_PINS = {"0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026"}
 
-active_tokens = set()
+# token -> {"expires": float, "ua_hash": str, "ip": str}
+active_sessions: dict[str, dict] = {}
+ip_requests: dict[str, list[float]] = defaultdict(list)
+
 failed_attempts = 0
 locked_until = 0.0
-pending_otp = None
+pending_otp: Optional[dict] = None
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+
+    if request.url.path.startswith("/api/"):
+        now = time.time()
+        recent = [t for t in ip_requests[client_ip] if now - t < 60.0]
+        if len(recent) >= 30:
+            return Response(
+                content=json.dumps({"detail": "Juda ko'p so'rov yuborildi. 1 daqiqa kuting."}),
+                status_code=429,
+                media_type="application/json",
+            )
+        recent.append(now)
+        ip_requests[client_ip] = recent
+
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 def get_local_ip() -> str:
@@ -48,6 +78,25 @@ def get_public_base_url(request: Request) -> str:
 
 def hash_pin(pin: str) -> str:
     return hashlib.sha256((SALT + pin).encode("utf-8")).hexdigest()
+
+
+def ua_fingerprint(request: Request) -> str:
+    ua = request.headers.get("user-agent", "unknown")
+    return hashlib.sha256(ua.encode("utf-8")).hexdigest()[:16]
+
+
+def mask_secret_token(token: str) -> str:
+    t = token.strip()
+    if not t:
+        return ""
+    if len(t) <= 12:
+        return "*" * len(t)
+    return f"{t[:9]}...{t[-4:]}"
+
+
+def sanitize_text(val: str, max_len: int = 120) -> str:
+    cleaned = " ".join(val.strip().split())[:max_len]
+    return html.escape(cleaned, quote=True)
 
 
 def parse_balance(bal_str: str) -> int:
@@ -109,7 +158,7 @@ def log_audit(event: str, detail: str, ip: str = "127.0.0.1", level: str = "info
     with get_db() as conn:
         conn.execute(
             "INSERT INTO audit_logs (event, detail, ip, level, created_at) VALUES (?, ?, ?, ?, ?)",
-            (event, detail, ip, level, now_str),
+            (sanitize_text(event, 80), sanitize_text(detail, 200), sanitize_text(ip, 64), level, now_str),
         )
 
 
@@ -211,9 +260,23 @@ def init_db():
 init_db()
 
 
-def verify_token(x_token: Optional[str]):
-    if not x_token or x_token not in active_tokens:
-        raise HTTPException(status_code=401, detail="Avtorizatsiya talab qilinadi")
+def verify_session(x_token: Optional[str], request: Request):
+    if not x_token or x_token not in active_sessions:
+        raise HTTPException(status_code=401, detail="Sessiya faol emas. Qayta kiring.")
+
+    sess = active_sessions[x_token]
+    now = time.time()
+    if now > sess["expires"]:
+        del active_sessions[x_token]
+        raise HTTPException(status_code=401, detail="Sessiya vaqti tugadi (10 daqiqa). Qayta kiring.")
+
+    if sess["ua_hash"] != ua_fingerprint(request):
+        del active_sessions[x_token]
+        client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+        log_audit("Xavfsizlik ogohlantirishi", "Token boshqa brauzerdan ishlatilishiga urinildi", client_ip, "danger")
+        raise HTTPException(status_code=401, detail="Qurilma mos kelmadi. Qayta kiring.")
+
+    sess["expires"] = now + SESSION_TTL_SECONDS
 
 
 class LoginReq(BaseModel):
@@ -273,7 +336,7 @@ def serve_frontend():
 @app.post("/api/login")
 def login(data: LoginReq, request: Request):
     global failed_attempts, locked_until
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
 
     now = time.time()
     if now < locked_until:
@@ -285,9 +348,13 @@ def login(data: LoginReq, request: Request):
 
     if hash_pin(data.pin) == row["pin_hash"]:
         failed_attempts = 0
-        token = secrets.token_hex(16)
-        active_tokens.add(token)
-        log_audit("Muvaffaqiyatli kirish", "PIN-kod tasdiqlandi", client_ip, "success")
+        token = secrets.token_urlsafe(24)
+        active_sessions[token] = {
+            "expires": now + SESSION_TTL_SECONDS,
+            "ua_hash": ua_fingerprint(request),
+            "ip": client_ip,
+        }
+        log_audit("Muvaffaqiyatli kirish", "PIN-kod tasdiqlandi (10 daqiqalik sessiya)", client_ip, "success")
         return {"ok": True, "token": token}
 
     failed_attempts += 1
@@ -303,9 +370,18 @@ def login(data: LoginReq, request: Request):
     )
 
 
+@app.post("/api/logout")
+def logout(request: Request, x_token: Optional[str] = Header(None)):
+    if x_token and x_token in active_sessions:
+        del active_sessions[x_token]
+        client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+        log_audit("Tizimdan chiqildi", "Sessiya xavfsiz yakunlandi", client_ip, "info")
+    return {"ok": True}
+
+
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
+    verify_session(x_token, request)
     with get_db() as conn:
         cards = [dict(r) for r in conn.execute("SELECT * FROM cards").fetchall()]
         s = conn.execute(
@@ -322,7 +398,7 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
             "name": s["guardian_name"],
             "phone": s["guardian_phone"],
             "enabled": bool(s["guardian_enabled"]),
-            "tg_bot_token": s["tg_bot_token"],
+            "tg_bot_token_masked": mask_secret_token(s["tg_bot_token"]),
             "tg_chat_id": s["tg_chat_id"],
             "tg_connected": tg_connected,
             "transfer_limit": s["transfer_limit"],
@@ -334,40 +410,36 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
 
 
 @app.get("/api/audit-logs")
-def get_audit_logs(x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
+def get_audit_logs(request: Request, x_token: Optional[str] = Header(None)):
+    verify_session(x_token, request)
     with get_db() as conn:
         logs = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 30").fetchall()]
     return {"logs": logs}
 
 
-def notify_guardian_sos(bank_name: str, source: str):
+def notify_guardian_alert(title: str, body: str):
     with get_db() as conn:
         s = conn.execute(
             "SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM settings WHERE id = 1"
         ).fetchone()
     if s and s["guardian_enabled"] and s["tg_bot_token"] and s["tg_chat_id"]:
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        msg = (
-            f"🚨 YAGONA BANK — SOS OGOHLANTIRISH!\n\n"
-            f"Karta zudlik bilan muzlatildi: {bank_name}\n"
-            f"Usul: {source}\n"
-            f"Vaqt: {now_str}\n\n"
-            f"Kartani qayta faollashtirish uchun sizning 2FA tasdig'ingiz talab qilinadi."
-        )
-        send_telegram_message(s["tg_bot_token"], s["tg_chat_id"], msg)
+        send_telegram_message(s["tg_bot_token"], s["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
 
 
 @app.post("/api/cards/{card_id}/freeze")
 def freeze_card(card_id: int, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
     with get_db() as conn:
         c = conn.execute("SELECT bank FROM cards WHERE id = ?", (card_id,)).fetchone()
         conn.execute("UPDATE cards SET frozen = 1 WHERE id = ?", (card_id,))
     bank_name = c["bank"] if c else f"ID:{card_id}"
     log_audit("SOS: Karta muzlatildi", f"{bank_name} kartasi bloklandi", client_ip, "danger")
-    notify_guardian_sos(bank_name, "SOS tugmasi orqali")
+    notify_guardian_alert(
+        "🚨 YAGONA BANK — SOS OGOHLANTIRISH!",
+        f"Karta zudlik bilan muzlatildi: {bank_name}\nUsul: SOS tugmasi orqali\nKartani qayta faollashtirish uchun 2FA tasdig'ingiz talab qilinadi.",
+    )
     return {"ok": True}
 
 
@@ -412,12 +484,14 @@ def execute_sensitive_action(action_data: dict, client_ip: str):
         log_audit("Karta faollashtirildi", f"{bank_name} kartasi blokdan chiqarildi", client_ip, "success")
     elif action_data["action"] == "order_card":
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+        safe_bank = sanitize_text(action_data["bank"], 60)
+        safe_addr = sanitize_text(action_data["address"], 140)
         with get_db() as conn:
             conn.execute(
                 "INSERT INTO orders (bank, address, status, created_at) VALUES (?, ?, ?, ?)",
-                (action_data["bank"], action_data["address"], "Kuryerga topshirildi", now_str),
+                (safe_bank, safe_addr, "Kuryerga topshirildi", now_str),
             )
-        log_audit("Yangi karta buyurtmasi", f"{action_data['bank']} ({action_data['address']})", client_ip, "info")
+        log_audit("Yangi karta buyurtmasi", f"{safe_bank} ({safe_addr})", client_ip, "info")
     elif action_data["action"] == "transfer":
         execute_transfer_db(
             action_data["from_card_id"],
@@ -433,6 +507,7 @@ def create_otp_response(reason: str, payload: dict, client_ip: str, s: sqlite3.R
     pending_otp = {
         "code": code,
         "expires": time.time() + 180,
+        "attempts": 0,
         "payload": payload,
     }
 
@@ -464,8 +539,8 @@ def create_otp_response(reason: str, payload: dict, client_ip: str, s: sqlite3.R
 
 @app.post("/api/transfer/initiate")
 def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
 
     clean_to = "".join(ch for ch in data.to_card if ch.isdigit())
     if len(clean_to) != 16:
@@ -503,8 +578,8 @@ def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str
 
 @app.post("/api/otp/request")
 def request_otp(data: OtpReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
 
     with get_db() as conn:
         s = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
@@ -513,7 +588,7 @@ def request_otp(data: OtpReq, request: Request, x_token: Optional[str] = Header(
             c = conn.execute("SELECT bank FROM cards WHERE id = ?", (data.card_id,)).fetchone()
             reason = f"{c['bank']} kartasini blokdan chiqarish"
         elif data.action == "order_card":
-            reason = f"{data.bank} uchun yangi karta buyurtmasi"
+            reason = f"{sanitize_text(data.bank or '', 60)} uchun yangi karta buyurtmasi"
 
     if not s["guardian_enabled"]:
         execute_sensitive_action(data.model_dump(), client_ip)
@@ -525,16 +600,27 @@ def request_otp(data: OtpReq, request: Request, x_token: Optional[str] = Header(
 @app.post("/api/otp/verify")
 def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = Header(None)):
     global pending_otp
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
 
     if not pending_otp or time.time() > pending_otp["expires"]:
         pending_otp = None
         raise HTTPException(status_code=400, detail="Kod muddati tugagan")
 
     if data.code.strip() != pending_otp["code"]:
-        log_audit("Xato 2FA kodi", "Vasiy tasdiqlash kodi noto'g'ri kiritildi", client_ip, "warning")
-        raise HTTPException(status_code=400, detail="Tasdiqlash kodi noto'g'ri!")
+        pending_otp["attempts"] += 1
+        rem = 3 - pending_otp["attempts"]
+        if rem <= 0:
+            pending_otp = None
+            log_audit("2FA kodi bloklandi (Brute-force)", "3 marta xato 2FA kod kiritildi", client_ip, "danger")
+            notify_guardian_alert(
+                "⚠️ YAGONA BANK — XAVFSIZLIK OGOHLANTIRISHI!",
+                "Kimdir 2FA tasdiqlash kodini 3 marta noto'g'ri kiritdi va amal bloklandi!",
+            )
+            raise HTTPException(status_code=400, detail="3 marta xato kod kiritildi! Amal bekor qilindi.")
+
+        log_audit("Xato 2FA kodi", f"Vasiy tasdiqlash kodi noto'g'ri ({pending_otp['attempts']}/3)", client_ip, "warning")
+        raise HTTPException(status_code=400, detail=f"Tasdiqlash kodi noto'g'ri! Qolgan urinish: {rem}")
 
     execute_sensitive_action(pending_otp["payload"], client_ip)
     pending_otp = None
@@ -542,9 +628,14 @@ def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = He
 
 
 @app.post("/api/telegram/detect-chat")
-def detect_telegram_chat(data: TgDetectReq, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
+def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[str] = Header(None)):
+    verify_session(x_token, request)
     token = data.bot_token.strip()
+    if "..." in token or not token:
+        with get_db() as conn:
+            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+            token = row["tg_bot_token"].strip() if row else ""
+
     if not token:
         raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
 
@@ -576,10 +667,16 @@ def detect_telegram_chat(data: TgDetectReq, x_token: Optional[str] = Header(None
 
 
 @app.post("/api/telegram/test")
-def test_telegram_connection(data: TgTestReq, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
+def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
+    verify_session(x_token, request)
+    token = data.bot_token.strip()
+    if "..." in token or not token:
+        with get_db() as conn:
+            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+            token = row["tg_bot_token"].strip() if row else ""
+
     ok, err = send_telegram_message(
-        data.bot_token,
+        token,
         data.chat_id,
         "✅ Yagona Bank: Vasiy Telegram nazorati muvaffaqiyatli ulandi!",
     )
@@ -590,24 +687,32 @@ def test_telegram_connection(data: TgTestReq, x_token: Optional[str] = Header(No
 
 @app.post("/api/settings")
 def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
     pin_changed = False
 
     if data.transfer_limit < 0:
         raise HTTPException(status_code=400, detail="Limit manfiy bo'lishi mumkin emas")
 
+    safe_name = sanitize_text(data.guardian_name, 60)
+    safe_phone = sanitize_text(data.guardian_phone, 30)
+
     with get_db() as conn:
+        existing = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+        incoming_token = data.tg_bot_token.strip()
+        # Agar foydalanuvchi maskalangan tokenni o'zgartirmagan bo'lsa, bazadagi asl token saqlanadi
+        final_token = existing["tg_bot_token"] if "..." in incoming_token else incoming_token
+
         conn.execute(
             """UPDATE settings
                SET guardian_name = ?, guardian_phone = ?, guardian_enabled = ?,
                    tg_bot_token = ?, tg_chat_id = ?, transfer_limit = ?
                WHERE id = 1""",
             (
-                data.guardian_name,
-                data.guardian_phone,
+                safe_name,
+                safe_phone,
                 1 if data.guardian_enabled else 0,
-                data.tg_bot_token.strip(),
+                final_token,
                 data.tg_chat_id.strip(),
                 data.transfer_limit,
             ),
@@ -615,19 +720,21 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
         if data.new_pin:
             if len(data.new_pin) != 4 or not data.new_pin.isdigit():
                 raise HTTPException(status_code=400, detail="PIN aniq 4 raqam bo'lishi kerak")
+            if data.new_pin in WEAK_PINS:
+                raise HTTPException(status_code=400, detail="Juda oddiy PIN (masalan, 1111 yoki 1234) mumkin emas!")
             conn.execute("UPDATE settings SET pin_hash = ? WHERE id = 1", (hash_pin(data.new_pin),))
             pin_changed = True
 
     if pin_changed:
         log_audit("PIN-kod o'zgartirildi", "Foydalanuvchi kirish PIN-kodini yangiladi", client_ip, "warning")
-    log_audit("Sozlamalar yangilandi", f"Vasiy: {data.guardian_name}, Limit: {format_balance(data.transfer_limit)}", client_ip, "info")
+    log_audit("Sozlamalar yangilandi", f"Vasiy: {safe_name}, Limit: {format_balance(data.transfer_limit)}", client_ip, "info")
     return {"ok": True}
 
 
 @app.post("/api/voice-command")
 def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
     text = data.text.lower().strip()
 
     if any(w in text for w in ["balans", "pensiya", "qancha", "hisob", "mablag"]):
@@ -668,7 +775,10 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             conn.execute("UPDATE cards SET frozen = 1 WHERE id = ?", (target["id"],))
 
         log_audit("Ovozli AI: SOS muzlatish", f"{target['bank']} ovozli buyruq orqali bloklandi", client_ip, "danger")
-        notify_guardian_sos(target["bank"], "Ovozli AI buyrug'i orqali")
+        notify_guardian_alert(
+            "🚨 YAGONA BANK — SOS OGOHLANTIRISH!",
+            f"Karta zudlik bilan muzlatildi: {target['bank']}\nUsul: Ovozli AI buyrug'i orqali",
+        )
         return {
             "action": "refresh",
             "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!",
@@ -700,22 +810,24 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
 
 @app.post("/api/certificates/generate")
 def generate_certificate(data: CertReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_token(x_token)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
 
     try:
         cert_id = f"UZ-2026-{secrets.randbelow(9000) + 1000}"
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        holder = clean_latin(data.holder_name.strip() or "Mijoz")
-        doc_type = clean_latin(data.doc_type.strip())
+        holder_raw = data.holder_name.strip() or "Mijoz"
+        doc_raw = data.doc_type.strip()
 
         with get_db() as conn:
             cards = [dict(r) for r in conn.execute("SELECT * FROM cards").fetchall()]
             conn.execute(
                 "INSERT INTO certificates (cert_id, doc_type, holder_name, created_at) VALUES (?, ?, ?, ?)",
-                (cert_id, doc_type, holder, now_str),
+                (cert_id, sanitize_text(doc_raw, 100), sanitize_text(holder_raw, 80), now_str),
             )
 
+        holder = clean_latin(holder_raw)
+        doc_type = clean_latin(doc_raw)
         base_url = get_public_base_url(request)
         verify_url = f"{base_url}/verify/{cert_id}"
 
@@ -808,9 +920,10 @@ def generate_certificate(data: CertReq, request: Request, x_token: Optional[str]
 
 @app.get("/verify/{cert_id}", response_class=HTMLResponse)
 def verify_certificate_page(cert_id: str):
+    safe_id = sanitize_text(cert_id, 32)
     with get_db() as conn:
         cert = conn.execute(
-            "SELECT * FROM certificates WHERE cert_id = ?", (cert_id,)
+            "SELECT * FROM certificates WHERE cert_id = ?", (safe_id,)
         ).fetchone()
 
     if not cert:

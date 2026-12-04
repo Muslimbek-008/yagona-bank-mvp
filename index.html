@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Yagona Bank — Anti-Fraud P2P</title>
+  <title>Yagona Bank — Hardened Security</title>
   <style>
     :root {
       --bg: #f4f6f9;
@@ -348,7 +348,7 @@
     <div class="lock-box">
       <div>
         <h2>Yagona Bank</h2>
-        <p style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">Server bilan himoyalangan kirish</p>
+        <p style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">10 daqiqalik himoyalangan sessiya</p>
       </div>
       <div class="pin-dots" id="pinDots">
         <div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div>
@@ -376,7 +376,7 @@
     <header>
       <div>
         <strong>Yagona Bank</strong>
-        <div style="font-size: 0.72em; color: var(--success);">● Telegram 2FA + Anti-Fraud</div>
+        <div style="font-size: 0.72em; color: var(--success);">🛡️ Hardened 2FA + Anti-Fraud</div>
       </div>
       <div class="header-btns">
         <button class="mode-btn" id="modeToggle" onclick="toggleMode()">Oson rejim</button>
@@ -471,7 +471,7 @@
         <div id="tgStatusMsg" style="font-size: 0.85em; color: #0f172a;"></div>
       </div>
 
-      <input type="password" id="newPinInput" maxlength="4" placeholder="Yangi PIN (ixtiyoriy, 4 raqam)" />
+      <input type="password" id="newPinInput" maxlength="4" placeholder="Yangi PIN (1111, 1234 mumkin emas)" />
       <button class="btn btn-primary" onclick="saveSettings()">Bazaga saqlash</button>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
@@ -634,6 +634,15 @@
       window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
     }
 
+    function forceLock(reasonMsg = "") {
+      authToken = null;
+      enteredPin = "";
+      updateDots();
+      closeModals();
+      document.getElementById("pinError").textContent = reasonMsg;
+      document.getElementById("lockScreen").classList.remove("hidden");
+    }
+
     async function apiFetch(url, options = {}) {
       const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
       if (authToken) headers["X-Token"] = authToken;
@@ -641,6 +650,12 @@
       const raw = await res.text();
       let data = {};
       try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { detail: raw }; }
+
+      if (res.status === 401 && url !== "/api/login") {
+        forceLock(data.detail || "Sessiya tugadi. Qayta kiring.");
+        throw new Error(data.detail || "Sessiya tugadi");
+      }
+
       if (!res.ok) throw new Error(data.detail || "Server xatosi");
       return data;
     }
@@ -680,11 +695,16 @@
       }
     }
 
-    function lockApp() {
-      authToken = null;
-      enteredPin = "";
-      updateDots();
-      document.getElementById("lockScreen").classList.remove("hidden");
+    async function lockApp() {
+      if (authToken) {
+        try {
+          await fetch("/api/logout", {
+            method: "POST",
+            headers: { "X-Token": authToken }
+          });
+        } catch (e) {}
+      }
+      forceLock("");
     }
 
     async function loadState() {
@@ -833,7 +853,7 @@
       document.getElementById("guardianPhoneInput").value = g.phone || "";
       document.getElementById("guardianToggleInput").checked = g.enabled;
       document.getElementById("transferLimitInput").value = g.transfer_limit ?? 500000;
-      document.getElementById("tgTokenInput").value = g.tg_bot_token || "";
+      document.getElementById("tgTokenInput").value = g.tg_bot_token_masked || "";
       document.getElementById("tgChatIdInput").value = g.tg_chat_id || "";
       document.getElementById("tgStatusMsg").textContent = "";
       document.getElementById("newPinInput").value = "";
@@ -1079,6 +1099,10 @@
           body: JSON.stringify({ doc_type: docType, holder_name: holderName })
         });
 
+        if (res.status === 401) {
+          forceLock("Sessiya tugadi. Qayta kiring.");
+          return;
+        }
         if (!res.ok) throw new Error("PDF yaratishda xatolik");
 
         const certId = res.headers.get("X-Cert-Id");
