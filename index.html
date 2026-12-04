@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Yagona Bank — Telegram 2FA</title>
+  <title>Yagona Bank — Anti-Fraud P2P</title>
   <style>
     :root {
       --bg: #f4f6f9;
@@ -137,7 +137,8 @@
 
     .voice-hero-btn {
       background: linear-gradient(135deg, #6d28d9, #4f46e5);
-      color: #eae4e4;
+      color: #ffffff !important;
+      -webkit-text-fill-color: #ffffff;
       border: none;
       padding: 16px;
       border-radius: var(--radius);
@@ -148,7 +149,7 @@
       align-items: center;
       justify-content: center;
       gap: 10px;
-      box-shadow: 0 4px 14px rgba(232, 228, 239, 0.3);
+      box-shadow: 0 4px 14px rgba(109, 40, 217, 0.3);
     }
 
     body.easy-mode header,
@@ -161,7 +162,7 @@
     }
 
     .guardian-card {
-      background: #e2e8ee;
+      background: #eef6ff;
       padding: 14px 16px;
       border-radius: var(--radius);
       display: flex;
@@ -208,11 +209,11 @@
       font-weight: 700;
       cursor: pointer;
     }
-    .btn-danger { background: var(--danger); color: #fff; }
-    .btn-success { background: var(--success); color: #fff; }
-    .btn-primary { background: var(--primary); color: #fff; }
-    .btn-voice { background: var(--voice); color: #fff; }
-    .btn-tg { background: var(--tg); color: #fff; }
+    .btn-danger { background: var(--danger); color: #ffffff !important; }
+    .btn-success { background: var(--success); color: #ffffff !important; }
+    .btn-primary { background: var(--primary); color: #ffffff !important; }
+    .btn-voice { background: var(--voice); color: #ffffff !important; }
+    .btn-tg { background: var(--tg); color: #ffffff !important; }
     .btn-sm { padding: 8px 12px; width: auto; font-size: 0.8em; }
 
     .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -229,6 +230,12 @@
       font-weight: 700;
       cursor: pointer;
     }
+    .action-btn.primary-action {
+      background: #e8f0fe;
+      color: #174ea6;
+      grid-column: span 2;
+    }
+    body.easy-mode .action-btn.primary-action { grid-column: span 1; }
 
     .order-item {
       background: var(--card-bg);
@@ -236,6 +243,10 @@
       border-radius: 12px;
       font-size: 0.85em;
       box-shadow: 0 1px 5px rgba(0,0,0,0.05);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
     }
 
     .modal-backdrop {
@@ -281,6 +292,16 @@
       flex-direction: column;
       gap: 8px;
       font-size: 0.85em;
+    }
+
+    .limit-notice {
+      background: #fffbeb;
+      border: 1.5px solid #fde68a;
+      color: #92400e;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.82em;
+      line-height: 1.35;
     }
 
     .voice-box {
@@ -355,7 +376,7 @@
     <header>
       <div>
         <strong>Yagona Bank</strong>
-        <div style="font-size: 0.72em; color: var(--success);">● Telegram 2FA + SQLite</div>
+        <div style="font-size: 0.72em; color: var(--success);">● Telegram 2FA + Anti-Fraud</div>
       </div>
       <div class="header-btns">
         <button class="mode-btn" id="modeToggle" onclick="toggleMode()">Oson rejim</button>
@@ -381,14 +402,46 @@
 
     <div class="section-title">Xizmatlar va Xavfsizlik</div>
     <div class="actions">
+      <button class="action-btn primary-action" onclick="openTransferModal()">💸 Kartadan kartaga pul o‘tkazish</button>
       <button class="action-btn" onclick="openOrderModal()">Yangi karta buyurtma</button>
       <button class="action-btn" onclick="openCertModal()">Elektron ma'lumotnoma</button>
       <button class="action-btn" onclick="openAuditModal()">Xavfsizlik jurnali</button>
-      <button class="action-btn" onclick="openMobileModal()">Telefonda ochish</button>
+      <button class="action-btn" onclick="openMobileModal()">Havola / QR ulashish</button>
     </div>
 
-    <div class="section-title">Buyurtmalar tarixi (Bazada)</div>
+    <div class="section-title">So‘nggi amaliyotlar (Pensiya va o‘tkazmalar)</div>
+    <div id="txContainer" style="display: flex; flex-direction: column; gap: 8px;"></div>
+
+    <div class="section-title">Buyurtmalar tarixi</div>
     <div id="ordersContainer" style="display: flex; flex-direction: column; gap: 8px;"></div>
+  </div>
+
+  <!-- Pul o'tkazish (Anti-Fraud P2P) modali -->
+  <div class="modal-backdrop" id="transferModal">
+    <div class="modal">
+      <h3>💸 Pul o‘tkazish (P2P)</h3>
+      <div class="limit-notice" id="transferLimitNotice">
+        Xavfsizlik limiti yuklanmoqda...
+      </div>
+      <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan:</label>
+      <select id="fromCardSelect"></select>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
+      <input type="text" id="toCardInput" maxlength="19" placeholder="8600 0000 0000 0000" oninput="formatCardInput(this)" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">O‘tkazma summasi (so‘m):</label>
+      <input type="number" id="transferAmountInput" placeholder="Masalan: 100000" />
+
+      <div class="chip-row">
+        <button type="button" class="chip" onclick="setTransferAmount(50000)">50 000</button>
+        <button type="button" class="chip" onclick="setTransferAmount(200000)">200 000</button>
+        <button type="button" class="chip" onclick="setTransferAmount(600000)">600 000 (2FA sinov)</button>
+      </div>
+
+      <div class="error-text" id="transferError"></div>
+      <button class="btn btn-primary" onclick="submitTransfer()">O‘tkazishni tasdiqlash</button>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
   </div>
 
   <!-- Sozlamalar + Telegram Bot ulash modali -->
@@ -401,6 +454,9 @@
         <input type="checkbox" id="guardianToggleInput" style="width: auto;" />
         Muhim amallarda vasiy tasdig‘ini so‘rash
       </label>
+
+      <label style="font-size: 0.82em; font-weight: 700;">2FA talab qilinadigan o‘tkazma limiti (so‘m):</label>
+      <input type="number" id="transferLimitInput" placeholder="500000" />
 
       <div class="tg-box">
         <strong style="color: #0369a1;">Telegram-bot orqali 2FA ulash:</strong>
@@ -430,15 +486,15 @@
     </div>
   </div>
 
-  <!-- Telefonda ochish (Wi-Fi) modali -->
+  <!-- Havola ulashish modali -->
   <div class="modal-backdrop" id="mobileModal">
     <div class="modal">
-      <h3>Telefonda Wi-Fi orqali ochish</h3>
+      <h3>Ilova havolasi</h3>
       <p style="font-size: 0.86em; color: #334155;">
-        Kompyuter va telefoningizni <strong>bitta Wi-Fi</strong> tarmog‘iga ulang, so‘ng telefoningiz brauzeriga quyidagi manzilni kiriting:
+        Ushbu havola orqali istalgan telefon yoki kompyuterdan internet orqali kirishingiz mumkin:
       </p>
-      <div id="mobileUrlBox" style="padding: 14px; background: #eef6ff; border: 2px dashed #1a73e8; border-radius: 12px; text-align: center; font-weight: 800; font-size: 1.05em; color: #1a73e8; user-select: all;">
-        http://192.168.x.x:8000
+      <div id="mobileUrlBox" style="padding: 14px; background: #eef6ff; border: 2px dashed #1a73e8; border-radius: 12px; text-align: center; font-weight: 800; font-size: 0.95em; color: #1a73e8; word-break: break-all; user-select: all;">
+        https://yagona-bank-mvp.onrender.com
       </div>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
@@ -456,8 +512,8 @@
       </div>
       <div class="chip-row">
         <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
+        <button class="chip" onclick="sendVoiceText('Pul o\'tkazish')">"Pul o'tkazish"</button>
         <button class="chip" onclick="sendVoiceText('Kartamni muzlat')">"Kartamni muzlat"</button>
-        <button class="chip" onclick="sendVoiceText('Yangi karta buyurtma')">"Yangi karta"</button>
         <button class="chip" onclick="sendVoiceText('Ma\'lumotnoma kerak')">"Ma'lumotnoma"</button>
       </div>
       <div style="display: flex; gap: 6px;">
@@ -515,7 +571,7 @@
 
   <script>
     let authToken = null;
-    let appState = { cards: [], guardian: {}, orders: [], mobile_url: "" };
+    let appState = { cards: [], guardian: {}, orders: [], transactions: [], mobile_url: "" };
     let enteredPin = "";
 
     function numberToUzbekWords(num) {
@@ -638,8 +694,9 @@
 
     function renderAll() {
       const g = appState.guardian;
+      const limFmt = (g.transfer_limit || 500000).toLocaleString("ru-RU");
       document.getElementById("guardianStatusText").textContent = g.enabled ? "Yoqilgan" : "O‘chirilgan";
-      document.getElementById("guardianDisplay").textContent = `${g.name} • ${g.phone}`;
+      document.getElementById("guardianDisplay").textContent = `${g.name} • Limit: ${limFmt} so‘m`;
 
       const tgBadge = document.getElementById("tgBadge");
       if (g.tg_connected) {
@@ -650,7 +707,7 @@
         tgBadge.textContent = "✈️ Telegram ulanmagan (Sozlashni bosing)";
       }
 
-      document.getElementById("mobileUrlBox").textContent = appState.mobile_url || "http://127.0.0.1:8000";
+      document.getElementById("mobileUrlBox").textContent = appState.mobile_url || window.location.origin;
 
       const container = document.getElementById("cardsContainer");
       container.innerHTML = "";
@@ -671,16 +728,102 @@
         container.appendChild(div);
       });
 
+      const txEl = document.getElementById("txContainer");
+      if (!appState.transactions || appState.transactions.length === 0) {
+        txEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Amaliyotlar yo‘q</div>`;
+      } else {
+        txEl.innerHTML = appState.transactions.map(t => `
+          <div class="order-item">
+            <div>
+              <strong>${t.title}</strong><br/>
+              <span style="color:var(--muted); font-size:0.9em;">${t.card_info} • ${t.created_at}</span>
+            </div>
+            <strong style="color:${t.tx_type === 'in' ? 'var(--success)' : 'var(--danger)'}; white-space:nowrap;">
+              ${t.amount_str}
+            </strong>
+          </div>
+        `).join("");
+      }
+
       const ordersEl = document.getElementById("ordersContainer");
       if (appState.orders.length === 0) {
         ordersEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Hozircha buyurtmalar yo‘q</div>`;
       } else {
         ordersEl.innerHTML = appState.orders.map(o => `
           <div class="order-item">
-            <strong>${o.bank}</strong> — <span style="color:var(--success); font-weight:600;">${o.status}</span><br/>
-            <span style="color:var(--muted);">Manzil: ${o.address} (${o.created_at})</span>
+            <div>
+              <strong>${o.bank}</strong> — <span style="color:var(--success); font-weight:600;">${o.status}</span><br/>
+              <span style="color:var(--muted);">Manzil: ${o.address} (${o.created_at})</span>
+            </div>
           </div>
         `).join("");
+      }
+    }
+
+    function openTransferModal() {
+      const sel = document.getElementById("fromCardSelect");
+      sel.innerHTML = appState.cards.map(c =>
+        `<option value="${c.id}" ${c.frozen ? "disabled" : ""}>${c.bank} (${c.balance})${c.frozen ? " [Muzlatilgan]" : ""}</option>`
+      ).join("");
+      const limFmt = (appState.guardian.transfer_limit || 500000).toLocaleString("ru-RU");
+      document.getElementById("transferLimitNotice").innerHTML =
+        `🛡️ <strong>Firibgarlikdan himoya:</strong> <strong>${limFmt} so‘m</strong> dan katta o‘tkazmalar uchun vasiy (${appState.guardian.name}) Telegram tasdig‘i talab qilinadi.`;
+      document.getElementById("toCardInput").value = "";
+      document.getElementById("transferAmountInput").value = "";
+      document.getElementById("transferError").textContent = "";
+      document.getElementById("transferModal").classList.add("open");
+    }
+
+    function formatCardInput(el) {
+      const digits = el.value.replace(/\D/g, "").slice(0, 16);
+      el.value = digits.replace(/(.{4})/g, "$1 ").trim();
+    }
+
+    function setTransferAmount(val) {
+      document.getElementById("transferAmountInput").value = val;
+    }
+
+    async function submitTransfer() {
+      const fromCardId = parseInt(document.getElementById("fromCardSelect").value, 10);
+      const toCard = document.getElementById("toCardInput").value.trim();
+      const amount = parseInt(document.getElementById("transferAmountInput").value, 10);
+      const errEl = document.getElementById("transferError");
+      errEl.textContent = "";
+
+      if (!toCard || isNaN(amount) || amount <= 0) {
+        errEl.textContent = "Karta raqami va summani to‘g‘ri kiriting.";
+        return;
+      }
+
+      try {
+        const res = await apiFetch("/api/transfer/initiate", {
+          method: "POST",
+          body: JSON.stringify({ from_card_id: fromCardId, to_card: toCard, amount })
+        });
+        closeModals();
+        if (!res.require_otp) {
+          await loadState();
+          speakText("Pul o'tkazmasi muvaffaqiyatli bajarildi");
+          alert("O‘tkazma muvaffaqiyatli bajarildi!");
+          return;
+        }
+        showOtpModal(res);
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
+    function showOtpModal(res) {
+      document.getElementById("otpReason").textContent = res.reason;
+      document.getElementById("otpInput").value = "";
+      document.getElementById("otpError").textContent = "";
+      document.getElementById("otpModal").classList.add("open");
+
+      if (!res.tg_sent && res.sms_preview) {
+        const toast = document.getElementById("smsToast");
+        document.getElementById("smsText").textContent = res.sms_preview;
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 9000);
       }
     }
 
@@ -689,6 +832,7 @@
       document.getElementById("guardianNameInput").value = g.name || "";
       document.getElementById("guardianPhoneInput").value = g.phone || "";
       document.getElementById("guardianToggleInput").checked = g.enabled;
+      document.getElementById("transferLimitInput").value = g.transfer_limit ?? 500000;
       document.getElementById("tgTokenInput").value = g.tg_bot_token || "";
       document.getElementById("tgChatIdInput").value = g.tg_chat_id || "";
       document.getElementById("tgStatusMsg").textContent = "";
@@ -738,12 +882,14 @@
 
     async function saveSettings() {
       try {
+        const limitVal = parseInt(document.getElementById("transferLimitInput").value, 10);
         await apiFetch("/api/settings", {
           method: "POST",
           body: JSON.stringify({
             guardian_name: document.getElementById("guardianNameInput").value.trim(),
             guardian_phone: document.getElementById("guardianPhoneInput").value.trim(),
             guardian_enabled: document.getElementById("guardianToggleInput").checked,
+            transfer_limit: isNaN(limitVal) ? 500000 : limitVal,
             tg_bot_token: document.getElementById("tgTokenInput").value.trim(),
             tg_chat_id: document.getElementById("tgChatIdInput").value.trim(),
             new_pin: document.getElementById("newPinInput").value.trim() || null
@@ -840,10 +986,12 @@
 
         if (res.action === "refresh") {
           await loadState();
+        } else if (res.action === "open_transfer") {
+          setTimeout(() => { closeModals(); openTransferModal(); }, 1100);
         } else if (res.action === "open_order") {
-          setTimeout(() => { closeModals(); openOrderModal(); }, 1200);
+          setTimeout(() => { closeModals(); openOrderModal(); }, 1100);
         } else if (res.action === "open_cert") {
-          setTimeout(() => { closeModals(); openCertModal(); }, 1200);
+          setTimeout(() => { closeModals(); openCertModal(); }, 1100);
         } else if (res.action === "easy_mode") {
           if (!document.body.classList.contains("easy-mode")) toggleMode();
         }
@@ -873,17 +1021,7 @@
         alert("Amal muvaffaqiyatli bajarildi!");
         return;
       }
-      document.getElementById("otpReason").textContent = res.reason;
-      document.getElementById("otpInput").value = "";
-      document.getElementById("otpError").textContent = "";
-      document.getElementById("otpModal").classList.add("open");
-
-      if (!res.tg_sent && res.sms_preview) {
-        const toast = document.getElementById("smsToast");
-        document.getElementById("smsText").textContent = res.sms_preview;
-        toast.classList.add("show");
-        setTimeout(() => toast.classList.remove("show"), 9000);
-      }
+      showOtpModal(res);
     }
 
     async function verifyOtp() {
