@@ -1,0 +1,5 @@
+fastapi
+uvicorn
+fpdf2
+qrcode[pil]
+pydantic

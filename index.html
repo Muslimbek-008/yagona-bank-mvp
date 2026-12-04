@@ -1,0 +1,971 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Yagona Bank — Telegram 2FA</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card-bg: #ffffff;
+      --text: #1a1f36;
+      --muted: #5a6478;
+      --primary: #1a73e8;
+      --danger: #d93025;
+      --success: #188038;
+      --voice: #6d28d9;
+      --tg: #0088cc;
+      --radius: 16px;
+      --font-base: 16px;
+    }
+
+    body.easy-mode {
+      --bg: #ffffff;
+      --text: #000000;
+      --muted: #222222;
+      --primary: #0047ab;
+      --danger: #c00000;
+      --voice: #4c1d95;
+      --font-base: 21px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-size: var(--font-base);
+      display: flex;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 16px;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .sms-toast {
+      position: fixed;
+      top: -140px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 92%;
+      max-width: 420px;
+      background: #1e293b;
+      color: #fff;
+      padding: 14px 16px;
+      border-radius: 14px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.25);
+      z-index: 2000;
+      transition: top 0.35s ease;
+      font-size: 14px;
+      line-height: 1.4;
+    }
+    .sms-toast.show { top: 16px; }
+    .sms-toast strong { color: #38bdf8; display: block; margin-bottom: 4px; }
+
+    .lock-screen {
+      position: fixed;
+      inset: 0;
+      background: var(--bg);
+      z-index: 1000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 16px;
+    }
+    .lock-screen.hidden { display: none; }
+
+    .lock-box {
+      width: 100%;
+      max-width: 360px;
+      background: var(--card-bg);
+      padding: 24px;
+      border-radius: 24px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.08);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 8px 0; }
+    .dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--primary); transition: 0.15s; }
+    .dot.filled { background: var(--primary); }
+
+    .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .key-btn {
+      padding: 16px;
+      font-size: 1.3em;
+      font-weight: 700;
+      border: none;
+      border-radius: 14px;
+      background: #f1f5f9;
+      color: #0f172a;
+      cursor: pointer;
+    }
+    .key-btn:active { background: #cbd5e1; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--card-bg);
+      padding: 14px 16px;
+      border-radius: var(--radius);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+    }
+
+    .header-btns { display: flex; gap: 8px; }
+    .mode-btn, .lock-btn {
+      background: var(--primary);
+      color: #ffffff !important;
+      -webkit-text-fill-color: #ffffff;
+      border: none;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 0.85em;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .lock-btn { background: #475569; }
+
+    .voice-hero-btn {
+      background: linear-gradient(135deg, #6d28d9, #4f46e5);
+      color: #eae4e4;
+      border: none;
+      padding: 16px;
+      border-radius: var(--radius);
+      font-size: 1.05em;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 4px 14px rgba(232, 228, 239, 0.3);
+    }
+
+    body.easy-mode header,
+    body.easy-mode .bank-card,
+    body.easy-mode .guardian-card,
+    body.easy-mode .action-btn,
+    body.easy-mode .order-item,
+    body.easy-mode .voice-hero-btn {
+      border: 2px solid #000;
+    }
+
+    .guardian-card {
+      background: #e2e8ee;
+      padding: 14px 16px;
+      border-radius: var(--radius);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .guardian-info { font-size: 0.85em; }
+    .guardian-info strong { display: block; color: var(--primary); font-size: 1.05em; }
+
+    .section-title { font-size: 1.05em; font-weight: 700; margin-top: 2px; }
+
+    .bank-card {
+      background: var(--card-bg);
+      padding: 16px;
+      border-radius: var(--radius);
+      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .bank-card.frozen { background: #ffeaea; }
+
+    .card-top { display: flex; justify-content: space-between; align-items: center; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-size: 0.75em;
+      font-weight: 700;
+      background: #e6f4ea;
+      color: var(--success);
+    }
+    .bank-card.frozen .badge { background: #fce8e6; color: var(--danger); }
+
+    .balance { font-size: 1.45em; font-weight: 800; }
+    .card-num { color: var(--muted); font-size: 0.88em; letter-spacing: 1px; }
+
+    .btn {
+      width: 100%;
+      padding: 13px;
+      border: none;
+      border-radius: 12px;
+      font-size: 0.95em;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-success { background: var(--success); color: #fff; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-voice { background: var(--voice); color: #fff; }
+    .btn-tg { background: var(--tg); color: #fff; }
+    .btn-sm { padding: 8px 12px; width: auto; font-size: 0.8em; }
+
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    body.easy-mode .actions { grid-template-columns: 1fr; }
+
+    .action-btn {
+      background: var(--card-bg);
+      color: var(--text);
+      padding: 16px 12px;
+      border-radius: var(--radius);
+      border: none;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+      font-size: 0.9em;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .order-item {
+      background: var(--card-bg);
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 0.85em;
+      box-shadow: 0 1px 5px rgba(0,0,0,0.05);
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.6);
+      justify-content: center;
+      align-items: center;
+      padding: 16px;
+      z-index: 1500;
+    }
+    .modal-backdrop.open { display: flex; }
+
+    .modal {
+      background: #fff;
+      color: #111;
+      width: 100%;
+      max-width: 410px;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 20px;
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal input, .modal select {
+      width: 100%;
+      padding: 12px;
+      font-size: 0.95em;
+      border: 2px solid #cbd5e1;
+      border-radius: 10px;
+    }
+    .error-text { color: var(--danger); font-size: 0.85em; font-weight: 600; min-height: 20px; }
+
+    .tg-box {
+      background: #f0f9ff;
+      border: 1.5px solid #bae6fd;
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.85em;
+    }
+
+    .voice-box {
+      background: #f5f3ff;
+      border: 2px solid #ddd6fe;
+      border-radius: 12px;
+      padding: 14px;
+      font-size: 0.9em;
+    }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: #ede9fe;
+      color: #4c1d95;
+      border: none;
+      padding: 6px 10px;
+      border-radius: 20px;
+      font-size: 0.8em;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .log-item {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.82em;
+      border-left: 4px solid #1a73e8;
+      background: #f8fafc;
+    }
+    .log-item.danger { border-left-color: #d93025; background: #fef2f2; }
+    .log-item.warning { border-left-color: #f59e0b; background: #fffbeb; }
+    .log-item.success { border-left-color: #188038; background: #f0fdf4; }
+    .log-meta { font-size: 0.85em; color: #64748b; margin-top: 3px; }
+  </style>
+</head>
+<body>
+
+  <div class="sms-toast" id="smsToast">
+    <strong>Sinov xabarnomasi (Telegram ulanmagan):</strong>
+    <span id="smsText"></span>
+  </div>
+
+  <!-- PIN-kod ekrani -->
+  <div class="lock-screen" id="lockScreen">
+    <div class="lock-box">
+      <div>
+        <h2>Yagona Bank</h2>
+        <p style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">Server bilan himoyalangan kirish</p>
+      </div>
+      <div class="pin-dots" id="pinDots">
+        <div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div>
+      </div>
+      <div class="error-text" id="pinError"></div>
+      <div class="keypad">
+        <button class="key-btn" onclick="pressPin('1')">1</button>
+        <button class="key-btn" onclick="pressPin('2')">2</button>
+        <button class="key-btn" onclick="pressPin('3')">3</button>
+        <button class="key-btn" onclick="pressPin('4')">4</button>
+        <button class="key-btn" onclick="pressPin('5')">5</button>
+        <button class="key-btn" onclick="pressPin('6')">6</button>
+        <button class="key-btn" onclick="pressPin('7')">7</button>
+        <button class="key-btn" onclick="pressPin('8')">8</button>
+        <button class="key-btn" onclick="pressPin('9')">9</button>
+        <button class="key-btn" onclick="clearPin()">C</button>
+        <button class="key-btn" onclick="pressPin('0')">0</button>
+        <button class="key-btn" onclick="backspacePin()">←</button>
+      </div>
+      <div style="font-size: 0.78em; color: var(--muted);">Standart PIN: <strong>1234</strong></div>
+    </div>
+  </div>
+
+  <div class="app">
+    <header>
+      <div>
+        <strong>Yagona Bank</strong>
+        <div style="font-size: 0.72em; color: var(--success);">● Telegram 2FA + SQLite</div>
+      </div>
+      <div class="header-btns">
+        <button class="mode-btn" id="modeToggle" onclick="toggleMode()">Oson rejim</button>
+        <button class="lock-btn" onclick="lockApp()">Chiqish</button>
+      </div>
+    </header>
+
+    <button class="voice-hero-btn" onclick="openVoiceModal()">
+      🎙️ Ovozli yordamchi (Gapirish)
+    </button>
+
+    <div class="guardian-card">
+      <div class="guardian-info">
+        <strong>Oila nazorati: <span id="guardianStatusText">...</span></strong>
+        <span id="guardianDisplay">Yuklanmoqda...</span>
+        <div id="tgBadge" style="font-size: 0.8em; margin-top: 3px; font-weight: 600;"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openSettingsModal()">Sozlash</button>
+    </div>
+
+    <div class="section-title">Mening kartalarim</div>
+    <div id="cardsContainer"></div>
+
+    <div class="section-title">Xizmatlar va Xavfsizlik</div>
+    <div class="actions">
+      <button class="action-btn" onclick="openOrderModal()">Yangi karta buyurtma</button>
+      <button class="action-btn" onclick="openCertModal()">Elektron ma'lumotnoma</button>
+      <button class="action-btn" onclick="openAuditModal()">Xavfsizlik jurnali</button>
+      <button class="action-btn" onclick="openMobileModal()">Telefonda ochish</button>
+    </div>
+
+    <div class="section-title">Buyurtmalar tarixi (Bazada)</div>
+    <div id="ordersContainer" style="display: flex; flex-direction: column; gap: 8px;"></div>
+  </div>
+
+  <!-- Sozlamalar + Telegram Bot ulash modali -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <h3>Vasiy va Telegram 2FA sozlamalari</h3>
+      <input type="text" id="guardianNameInput" placeholder="Vasiy ismi" />
+      <input type="text" id="guardianPhoneInput" placeholder="Vasiy telefoni" />
+      <label style="font-size: 0.85em; display: flex; align-items: center; gap: 8px;">
+        <input type="checkbox" id="guardianToggleInput" style="width: auto;" />
+        Muhim amallarda vasiy tasdig‘ini so‘rash
+      </label>
+
+      <div class="tg-box">
+        <strong style="color: #0369a1;">Telegram-bot orqali 2FA ulash:</strong>
+        <input type="text" id="tgTokenInput" placeholder="Bot Token (@BotFather dan)" />
+        <div style="display: flex; gap: 6px;">
+          <input type="text" id="tgChatIdInput" placeholder="Vasiy Chat ID" />
+          <button type="button" class="btn btn-tg btn-sm" onclick="detectTelegramChat()">Chat ID topish</button>
+        </div>
+        <button type="button" class="btn btn-sm" style="background: #e0f2fe; color: #0369a1; width: 100%;" onclick="testTelegramMsg()">
+          Telegramga test xabar yuborish
+        </button>
+        <div id="tgStatusMsg" style="font-size: 0.85em; color: #0f172a;"></div>
+      </div>
+
+      <input type="password" id="newPinInput" maxlength="4" placeholder="Yangi PIN (ixtiyoriy, 4 raqam)" />
+      <button class="btn btn-primary" onclick="saveSettings()">Bazaga saqlash</button>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- Xavfsizlik Audit Log modali -->
+  <div class="modal-backdrop" id="auditModal">
+    <div class="modal">
+      <h3>Xavfsizlik Audit Jurnali</h3>
+      <div id="auditList" style="display: flex; flex-direction: column; gap: 8px;">Yuklanmoqda...</div>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- Telefonda ochish (Wi-Fi) modali -->
+  <div class="modal-backdrop" id="mobileModal">
+    <div class="modal">
+      <h3>Telefonda Wi-Fi orqali ochish</h3>
+      <p style="font-size: 0.86em; color: #334155;">
+        Kompyuter va telefoningizni <strong>bitta Wi-Fi</strong> tarmog‘iga ulang, so‘ng telefoningiz brauzeriga quyidagi manzilni kiriting:
+      </p>
+      <div id="mobileUrlBox" style="padding: 14px; background: #eef6ff; border: 2px dashed #1a73e8; border-radius: 12px; text-align: center; font-weight: 800; font-size: 1.05em; color: #1a73e8; user-select: all;">
+        http://192.168.x.x:8000
+      </div>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- Ovozli yordamchi modali -->
+  <div class="modal-backdrop" id="voiceModal">
+    <div class="modal">
+      <h3>🎙️ Ovozli AI-Bankir</h3>
+      <button class="btn btn-voice" id="micBtn" onclick="startListening()">Mikrofonni yoqish va gapirish</button>
+      <div class="voice-box">
+        <div style="color: #5b21b6; font-weight: 700; margin-bottom: 4px;" id="voiceStatus">Tayyor. Buyruq bering:</div>
+        <div id="voiceHeard" style="font-style: italic; color: #334155; margin-bottom: 8px;"></div>
+        <div id="voiceReply" style="font-weight: 700; color: #0f172a;"></div>
+      </div>
+      <div class="chip-row">
+        <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
+        <button class="chip" onclick="sendVoiceText('Kartamni muzlat')">"Kartamni muzlat"</button>
+        <button class="chip" onclick="sendVoiceText('Yangi karta buyurtma')">"Yangi karta"</button>
+        <button class="chip" onclick="sendVoiceText('Ma\'lumotnoma kerak')">"Ma'lumotnoma"</button>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <input type="text" id="voiceManualInput" placeholder="Buyruqni yozing..." />
+        <button class="btn btn-primary btn-sm" onclick="sendManualVoice()">Yuborish</button>
+      </div>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- 2FA Tasdiqlash modali -->
+  <div class="modal-backdrop" id="otpModal">
+    <div class="modal">
+      <h3>Oila nazorati tasdig‘i (2FA)</h3>
+      <p style="font-size: 0.88em; color: #334155;" id="otpReason"></p>
+      <input type="text" id="otpInput" maxlength="4" placeholder="4 xonali tasdiqlash kodini kiriting" />
+      <div class="error-text" id="otpError"></div>
+      <button class="btn btn-primary" onclick="verifyOtp()">Tasdiqlash</button>
+      <button class="btn" onclick="closeModals()">Bekor qilish</button>
+    </div>
+  </div>
+
+  <!-- Karta buyurtma modali -->
+  <div class="modal-backdrop" id="orderModal">
+    <div class="modal">
+      <h3>Yangi karta buyurtma qilish</h3>
+      <select id="bankSelect">
+        <option>Xalq banki (Pensiya / Humo)</option>
+        <option>Kapitalbank (Uzcard)</option>
+        <option>Agrobank (Humo)</option>
+      </select>
+      <input type="text" id="addressInput" placeholder="Yetkazib berish manzili..." />
+      <button class="btn btn-primary" onclick="requestOrder()">Davom etish</button>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- Ma'lumotnoma modali -->
+  <div class="modal-backdrop" id="certModal">
+    <div class="modal">
+      <h3>Elektron ma'lumotnoma (PDF)</h3>
+      <select id="certTypeSelect">
+        <option value="Kredit qarzdorligi yo'qligi haqida ma'lumotnoma">Kredit qarzdorligi yo‘qligi haqida</option>
+        <option value="Pensiya va bank hisob raqami rekviziti">Pensiya va hisob raqami rekviziti</option>
+      </select>
+      <input type="text" id="certHolderInput" placeholder="F.I.Sh. (Masalan: Abdusalomov Muslimbek)" />
+      <button class="btn btn-primary" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
+      <div id="certResultBox" style="display:none; padding:12px; background:#e6f4ea; border-radius:10px; font-size:0.85em;">
+        <strong style="color:#188038;">PDF yuklab olindi!</strong><br/>
+        QR-kodni brauzerda tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:#1a73e8;">Havolani ochish</a>
+      </div>
+      <button class="btn" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <script>
+    let authToken = null;
+    let appState = { cards: [], guardian: {}, orders: [], mobile_url: "" };
+    let enteredPin = "";
+
+    function numberToUzbekWords(num) {
+      if (num === 0) return "nol";
+      const ones = ["", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz"];
+      const tens = ["", "o'n", "yigirma", "o'ttiz", "qirq", "ellik", "oltmish", "yetmish", "sakson", "to'qson"];
+
+      function chunkToWords(n) {
+        let res = [];
+        const h = Math.floor(n / 100);
+        const t = Math.floor((n % 100) / 10);
+        const o = n % 10;
+        if (h > 0) res.push(ones[h] + " yuz");
+        if (t > 0) res.push(tens[t]);
+        if (o > 0) res.push(ones[o]);
+        return res.join(" ");
+      }
+
+      const parts = [];
+      const milliard = Math.floor(num / 1000000000);
+      const million = Math.floor((num % 1000000000) / 1000000);
+      const ming = Math.floor((num % 1000000) / 1000);
+      const birlik = num % 1000;
+
+      if (milliard > 0) parts.push(chunkToWords(milliard) + " milliard");
+      if (million > 0) parts.push(chunkToWords(million) + " million");
+      if (ming > 0) parts.push(chunkToWords(ming) + " ming");
+      if (birlik > 0) parts.push(chunkToWords(birlik));
+
+      return parts.join(" ");
+    }
+
+    function prepareTextForSpeech(text) {
+      let spoken = text.replace(/\d[\d\s]*\d|\d/g, (match) => {
+        const cleanDigits = match.replace(/\s+/g, "");
+        const val = parseInt(cleanDigits, 10);
+        return isNaN(val) ? match : " " + numberToUzbekWords(val) + " ";
+      });
+      return spoken.replace(/['‘’`]/g, "").replace(/\s+/g, " ").trim();
+    }
+
+    function speakText(text, force = false) {
+      if (!force && !document.body.classList.contains("easy-mode")) return;
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const cleanText = prepareTextForSpeech(text);
+        const msg = new SpeechSynthesisUtterance(cleanText);
+        const voices = window.speechSynthesis.getVoices();
+        const uzVoice = voices.find(v => v.lang.toLowerCase().startsWith("uz"));
+        const trVoice = voices.find(v => v.lang.toLowerCase().startsWith("tr"));
+        if (uzVoice) { msg.voice = uzVoice; msg.lang = uzVoice.lang; }
+        else if (trVoice) { msg.voice = trVoice; msg.lang = trVoice.lang; }
+        else { msg.lang = "uz-UZ"; }
+        msg.rate = 0.95;
+        window.speechSynthesis.speak(msg);
+      }
+    }
+
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+      if (authToken) headers["X-Token"] = authToken;
+      const res = await fetch(url, { ...options, headers });
+      const raw = await res.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { detail: raw }; }
+      if (!res.ok) throw new Error(data.detail || "Server xatosi");
+      return data;
+    }
+
+    function updateDots() {
+      document.querySelectorAll("#pinDots .dot").forEach((d, i) => d.classList.toggle("filled", i < enteredPin.length));
+    }
+
+    function pressPin(num) {
+      if (enteredPin.length >= 4) return;
+      enteredPin += num;
+      updateDots();
+      if (enteredPin.length === 4) setTimeout(submitPin, 120);
+    }
+
+    function backspacePin() { enteredPin = enteredPin.slice(0, -1); updateDots(); }
+    function clearPin() { enteredPin = ""; document.getElementById("pinError").textContent = ""; updateDots(); }
+
+    async function submitPin() {
+      const errEl = document.getElementById("pinError");
+      try {
+        const res = await apiFetch("/api/login", {
+          method: "POST",
+          body: JSON.stringify({ pin: enteredPin })
+        });
+        authToken = res.token;
+        enteredPin = "";
+        updateDots();
+        errEl.textContent = "";
+        document.getElementById("lockScreen").classList.add("hidden");
+        await loadState();
+        speakText("Xush kelibsiz");
+      } catch (err) {
+        enteredPin = "";
+        updateDots();
+        errEl.textContent = err.message;
+      }
+    }
+
+    function lockApp() {
+      authToken = null;
+      enteredPin = "";
+      updateDots();
+      document.getElementById("lockScreen").classList.remove("hidden");
+    }
+
+    async function loadState() {
+      appState = await apiFetch("/api/state");
+      renderAll();
+    }
+
+    function renderAll() {
+      const g = appState.guardian;
+      document.getElementById("guardianStatusText").textContent = g.enabled ? "Yoqilgan" : "O‘chirilgan";
+      document.getElementById("guardianDisplay").textContent = `${g.name} • ${g.phone}`;
+
+      const tgBadge = document.getElementById("tgBadge");
+      if (g.tg_connected) {
+        tgBadge.style.color = "#0088cc";
+        tgBadge.textContent = "✈️ Telegram 2FA ulangan";
+      } else {
+        tgBadge.style.color = "#64748b";
+        tgBadge.textContent = "✈️ Telegram ulanmagan (Sozlashni bosing)";
+      }
+
+      document.getElementById("mobileUrlBox").textContent = appState.mobile_url || "http://127.0.0.1:8000";
+
+      const container = document.getElementById("cardsContainer");
+      container.innerHTML = "";
+      appState.cards.forEach(card => {
+        const div = document.createElement("div");
+        div.className = "bank-card" + (card.frozen ? " frozen" : "");
+        div.innerHTML = `
+          <div class="card-top">
+            <strong>${card.bank}</strong>
+            <span class="badge">${card.frozen ? "Muzlatilgan" : "Faol"}</span>
+          </div>
+          <div class="balance">${card.balance}</div>
+          <div class="card-num">${card.number} • ${card.type}</div>
+          <button class="btn ${card.frozen ? "btn-success" : "btn-danger"}" onclick="handleCardAction(${card.id}, ${card.frozen})">
+            ${card.frozen ? "Kartani faollashtirish" : "SOS: Kartani muzlatish"}
+          </button>
+        `;
+        container.appendChild(div);
+      });
+
+      const ordersEl = document.getElementById("ordersContainer");
+      if (appState.orders.length === 0) {
+        ordersEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Hozircha buyurtmalar yo‘q</div>`;
+      } else {
+        ordersEl.innerHTML = appState.orders.map(o => `
+          <div class="order-item">
+            <strong>${o.bank}</strong> — <span style="color:var(--success); font-weight:600;">${o.status}</span><br/>
+            <span style="color:var(--muted);">Manzil: ${o.address} (${o.created_at})</span>
+          </div>
+        `).join("");
+      }
+    }
+
+    function openSettingsModal() {
+      const g = appState.guardian;
+      document.getElementById("guardianNameInput").value = g.name || "";
+      document.getElementById("guardianPhoneInput").value = g.phone || "";
+      document.getElementById("guardianToggleInput").checked = g.enabled;
+      document.getElementById("tgTokenInput").value = g.tg_bot_token || "";
+      document.getElementById("tgChatIdInput").value = g.tg_chat_id || "";
+      document.getElementById("tgStatusMsg").textContent = "";
+      document.getElementById("newPinInput").value = "";
+      document.getElementById("settingsModal").classList.add("open");
+    }
+
+    async function detectTelegramChat() {
+      const token = document.getElementById("tgTokenInput").value.trim();
+      const statusEl = document.getElementById("tgStatusMsg");
+      statusEl.style.color = "#0369a1";
+      statusEl.textContent = "Telegramdan qidirilmoqda...";
+
+      try {
+        const res = await apiFetch("/api/telegram/detect-chat", {
+          method: "POST",
+          body: JSON.stringify({ bot_token: token })
+        });
+        document.getElementById("tgChatIdInput").value = res.chat_id;
+        statusEl.style.color = "#188038";
+        statusEl.textContent = `Topildi: ${res.name} (ID: ${res.chat_id}). Endi "Bazaga saqlash" ni bosing!`;
+      } catch (err) {
+        statusEl.style.color = "#d93025";
+        statusEl.textContent = err.message;
+      }
+    }
+
+    async function testTelegramMsg() {
+      const token = document.getElementById("tgTokenInput").value.trim();
+      const chatId = document.getElementById("tgChatIdInput").value.trim();
+      const statusEl = document.getElementById("tgStatusMsg");
+      statusEl.style.color = "#0369a1";
+      statusEl.textContent = "Test xabar yuborilmoqda...";
+
+      try {
+        await apiFetch("/api/telegram/test", {
+          method: "POST",
+          body: JSON.stringify({ bot_token: token, chat_id: chatId })
+        });
+        statusEl.style.color = "#188038";
+        statusEl.textContent = "Telegramga xabar bordi! Tekshirib ko‘ring.";
+      } catch (err) {
+        statusEl.style.color = "#d93025";
+        statusEl.textContent = err.message;
+      }
+    }
+
+    async function saveSettings() {
+      try {
+        await apiFetch("/api/settings", {
+          method: "POST",
+          body: JSON.stringify({
+            guardian_name: document.getElementById("guardianNameInput").value.trim(),
+            guardian_phone: document.getElementById("guardianPhoneInput").value.trim(),
+            guardian_enabled: document.getElementById("guardianToggleInput").checked,
+            tg_bot_token: document.getElementById("tgTokenInput").value.trim(),
+            tg_chat_id: document.getElementById("tgChatIdInput").value.trim(),
+            new_pin: document.getElementById("newPinInput").value.trim() || null
+          })
+        });
+        closeModals();
+        await loadState();
+        alert("Sozlamalar bazaga saqlandi!");
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function openAuditModal() {
+      document.getElementById("auditModal").classList.add("open");
+      const listEl = document.getElementById("auditList");
+      listEl.innerHTML = "Yuklanmoqda...";
+      try {
+        const res = await apiFetch("/api/audit-logs");
+        if (res.logs.length === 0) {
+          listEl.innerHTML = "Hozircha yozuvlar yo‘q.";
+          return;
+        }
+        listEl.innerHTML = res.logs.map(l => `
+          <div class="log-item ${l.level}">
+            <strong>${l.event}</strong>: ${l.detail}
+            <div class="log-meta">Vaqt: ${l.created_at} • IP: ${l.ip}</div>
+          </div>
+        `).join("");
+      } catch (err) {
+        listEl.innerHTML = err.message;
+      }
+    }
+
+    function openMobileModal() { document.getElementById("mobileModal").classList.add("open"); }
+
+    function openVoiceModal() {
+      document.getElementById("voiceStatus").textContent = "Tayyor. Gapiring yoki buyruq tanlang:";
+      document.getElementById("voiceHeard").textContent = "";
+      document.getElementById("voiceReply").textContent = "";
+      document.getElementById("voiceModal").classList.add("open");
+    }
+
+    function startListening() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        document.getElementById("voiceStatus").textContent = "Brauzeringiz mikrofonni qo‘llamaydi. Pastdagi buyruqlardan foydalaning.";
+        return;
+      }
+      const recognition = new SpeechRec();
+      recognition.lang = "uz-UZ";
+      recognition.interimResults = false;
+
+      const micBtn = document.getElementById("micBtn");
+      micBtn.textContent = "Tinglayapman... Gapiring!";
+      document.getElementById("voiceStatus").textContent = "Eshitilmoqda...";
+
+      recognition.onresult = async (event) => {
+        const transcript = event.results[0][0].transcript;
+        await sendVoiceText(transcript);
+      };
+
+      recognition.onerror = (event) => {
+        document.getElementById("voiceStatus").textContent = "Ovoz eshitilmadi (" + event.error + ").";
+      };
+
+      recognition.onend = () => {
+        micBtn.textContent = "Mikrofonni yoqish va gapirish";
+      };
+
+      recognition.start();
+    }
+
+    function sendManualVoice() {
+      const input = document.getElementById("voiceManualInput");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      sendVoiceText(text);
+    }
+
+    async function sendVoiceText(text) {
+      document.getElementById("voiceStatus").textContent = "Bajarilmoqda...";
+      document.getElementById("voiceHeard").textContent = `Siz: "${text}"`;
+
+      try {
+        const res = await apiFetch("/api/voice-command", {
+          method: "POST",
+          body: JSON.stringify({ text })
+        });
+        document.getElementById("voiceStatus").textContent = "Javob:";
+        document.getElementById("voiceReply").textContent = res.reply;
+        speakText(res.reply, true);
+
+        if (res.action === "refresh") {
+          await loadState();
+        } else if (res.action === "open_order") {
+          setTimeout(() => { closeModals(); openOrderModal(); }, 1200);
+        } else if (res.action === "open_cert") {
+          setTimeout(() => { closeModals(); openCertModal(); }, 1200);
+        } else if (res.action === "easy_mode") {
+          if (!document.body.classList.contains("easy-mode")) toggleMode();
+        }
+      } catch (err) {
+        document.getElementById("voiceReply").textContent = err.message;
+      }
+    }
+
+    async function handleCardAction(id, isFrozen) {
+      if (!isFrozen) {
+        if (!confirm("Kartani zudlik bilan muzlatmoqchimisiz?")) return;
+        await apiFetch(`/api/cards/${id}/freeze`, { method: "POST" });
+        await loadState();
+        speakText("Karta muzlatildi");
+      } else {
+        await startProtectedAction({ action: "unfreeze", card_id: id });
+      }
+    }
+
+    async function startProtectedAction(payload) {
+      const res = await apiFetch("/api/otp/request", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      if (!res.require_otp) {
+        await loadState();
+        alert("Amal muvaffaqiyatli bajarildi!");
+        return;
+      }
+      document.getElementById("otpReason").textContent = res.reason;
+      document.getElementById("otpInput").value = "";
+      document.getElementById("otpError").textContent = "";
+      document.getElementById("otpModal").classList.add("open");
+
+      if (!res.tg_sent && res.sms_preview) {
+        const toast = document.getElementById("smsToast");
+        document.getElementById("smsText").textContent = res.sms_preview;
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 9000);
+      }
+    }
+
+    async function verifyOtp() {
+      const code = document.getElementById("otpInput").value;
+      try {
+        await apiFetch("/api/otp/verify", {
+          method: "POST",
+          body: JSON.stringify({ code })
+        });
+        closeModals();
+        document.getElementById("smsToast").classList.remove("show");
+        await loadState();
+        speakText("Tasdiqlandi va bajarildi");
+      } catch (err) {
+        document.getElementById("otpError").textContent = err.message;
+      }
+    }
+
+    function toggleMode() {
+      const isEasy = document.body.classList.toggle("easy-mode");
+      document.getElementById("modeToggle").textContent = isEasy ? "Oddiy rejim" : "Oson rejim";
+      if (isEasy) speakText("Oson rejim yoqildi");
+    }
+
+    function openOrderModal() { document.getElementById("orderModal").classList.add("open"); }
+    function openCertModal() {
+      document.getElementById("certResultBox").style.display = "none";
+      document.getElementById("certModal").classList.add("open");
+    }
+    function closeModals() { document.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open")); }
+
+    async function requestOrder() {
+      const bank = document.getElementById("bankSelect").value;
+      const address = document.getElementById("addressInput").value.trim();
+      if (!address) return alert("Iltimos, manzilni kiriting.");
+      closeModals();
+      document.getElementById("addressInput").value = "";
+      await startProtectedAction({ action: "order_card", bank, address });
+    }
+
+    async function downloadPdfCert() {
+      const docType = document.getElementById("certTypeSelect").value;
+      const holderName = document.getElementById("certHolderInput").value.trim() || "Mijoz";
+      const btn = document.getElementById("downloadCertBtn");
+      btn.disabled = true;
+      btn.textContent = "PDF tayyorlanmoqda...";
+
+      try {
+        const res = await fetch("/api/certificates/generate", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Token": authToken
+          },
+          body: JSON.stringify({ doc_type: docType, holder_name: holderName })
+        });
+
+        if (!res.ok) throw new Error("PDF yaratishda xatolik");
+
+        const certId = res.headers.get("X-Cert-Id");
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${certId || "malumotnoma"}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        const resBox = document.getElementById("certResultBox");
+        const link = document.getElementById("certVerifyLink");
+        link.href = `/verify/${certId}`;
+        link.textContent = `Tekshirish (${certId})`;
+        resBox.style.display = "block";
+        speakText("Elektron ma'lumotnoma yuklab olindi");
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "PDF va QR-kod yaratish";
+      }
+    }
+  </script>
+</body>
+</html>
