@@ -2,6 +2,7 @@ import hashlib
 import html
 import io
 import json
+import os
 import secrets
 import socket
 import sqlite3
@@ -20,7 +21,10 @@ from pydantic import BaseModel
 
 app = FastAPI(title="Yagona Bank API — Telegram Mini App")
 
-DB_PATH = "bank.db"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "bank.db")
+INDEX_PATH = os.path.join(BASE_DIR, "index.html")
+
 SALT = "yagona_bank_2026_sec"
 SESSION_TTL_SECONDS = 600
 WEAK_PINS = {"0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026"}
@@ -51,7 +55,6 @@ async def security_middleware(request: Request, call_next):
 
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    # Faqat o'z domenimiz va Telegram Mini App ichida ochilishiga ruxsat beriladi
     response.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -350,7 +353,12 @@ class CertReq(BaseModel):
 
 @app.get("/")
 def serve_frontend():
-    return FileResponse("index.html")
+    if not os.path.exists(INDEX_PATH):
+        return HTMLResponse(
+            content="<h3>Xato: Serverda index.html fayli topilmadi.</h3><p>GitHub repozitoriysiga index.html faylini yuklang.</p>",
+            status_code=500,
+        )
+    return FileResponse(INDEX_PATH)
 
 
 @app.post("/api/login")
@@ -711,7 +719,6 @@ def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[
             detail="Telegram Mini App faqat HTTPS manzilda ishlaydi. Ilovani Render.com havolasidan oching.",
         )
 
-    # 1. Botning pastki chap menyu tugmasiga Mini App o'rnatish
     menu_ok, menu_err = telegram_api_post(
         token,
         "setChatMenuButton",
@@ -726,7 +733,6 @@ def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[
     if not menu_ok:
         raise HTTPException(status_code=400, detail=f"Mini App menyusi xatosi: {menu_err}")
 
-    # 2. Chatga darhol bosib kirish uchun katta tugma yuborish
     cid = data.chat_id.strip()
     if cid:
         telegram_api_post(
