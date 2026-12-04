@@ -2,8 +2,9 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Yagona Bank — Hardened Security</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Yagona Bank — Telegram Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
       --bg: #f4f6f9;
@@ -214,7 +215,7 @@
     .btn-primary { background: var(--primary); color: #ffffff !important; }
     .btn-voice { background: var(--voice); color: #ffffff !important; }
     .btn-tg { background: var(--tg); color: #ffffff !important; }
-    .btn-sm { padding: 8px 12px; width: auto; font-size: 0.8em; }
+    .btn-sm { padding: 9px 12px; width: auto; font-size: 0.82em; }
 
     .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     body.easy-mode .actions { grid-template-columns: 1fr; }
@@ -348,7 +349,7 @@
     <div class="lock-box">
       <div>
         <h2>Yagona Bank</h2>
-        <p style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">10 daqiqalik himoyalangan sessiya</p>
+        <p id="lockSubtitle" style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">10 daqiqalik himoyalangan sessiya</p>
       </div>
       <div class="pin-dots" id="pinDots">
         <div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div>
@@ -376,7 +377,7 @@
     <header>
       <div>
         <strong>Yagona Bank</strong>
-        <div style="font-size: 0.72em; color: var(--success);">🛡️ Hardened 2FA + Anti-Fraud</div>
+        <div id="headerSubtitle" style="font-size: 0.72em; color: var(--success);">🛡️ Hardened 2FA + Anti-Fraud</div>
       </div>
       <div class="header-btns">
         <button class="mode-btn" id="modeToggle" onclick="toggleMode()">Oson rejim</button>
@@ -406,7 +407,7 @@
       <button class="action-btn" onclick="openOrderModal()">Yangi karta buyurtma</button>
       <button class="action-btn" onclick="openCertModal()">Elektron ma'lumotnoma</button>
       <button class="action-btn" onclick="openAuditModal()">Xavfsizlik jurnali</button>
-      <button class="action-btn" onclick="openMobileModal()">Havola / QR ulashish</button>
+      <button class="action-btn" onclick="openMobileModal()">Havola / Mini App</button>
     </div>
 
     <div class="section-title">So‘nggi amaliyotlar (Pensiya va o‘tkazmalar)</div>
@@ -444,10 +445,10 @@
     </div>
   </div>
 
-  <!-- Sozlamalar + Telegram Bot ulash modali -->
+  <!-- Sozlamalar + Telegram Bot & Mini App ulash modali -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
-      <h3>Vasiy va Telegram 2FA sozlamalari</h3>
+      <h3>Vasiy va Telegram Mini App sozlamalari</h3>
       <input type="text" id="guardianNameInput" placeholder="Vasiy ismi" />
       <input type="text" id="guardianPhoneInput" placeholder="Vasiy telefoni" />
       <label style="font-size: 0.85em; display: flex; align-items: center; gap: 8px;">
@@ -459,14 +460,17 @@
       <input type="number" id="transferLimitInput" placeholder="500000" />
 
       <div class="tg-box">
-        <strong style="color: #0369a1;">Telegram-bot orqali 2FA ulash:</strong>
+        <strong style="color: #0369a1;">Telegram-bot va Mini App ulash:</strong>
         <input type="text" id="tgTokenInput" placeholder="Bot Token (@BotFather dan)" />
         <div style="display: flex; gap: 6px;">
           <input type="text" id="tgChatIdInput" placeholder="Vasiy Chat ID" />
           <button type="button" class="btn btn-tg btn-sm" onclick="detectTelegramChat()">Chat ID topish</button>
         </div>
         <button type="button" class="btn btn-sm" style="background: #e0f2fe; color: #0369a1; width: 100%;" onclick="testTelegramMsg()">
-          Telegramga test xabar yuborish
+          1. Telegramga test xabar yuborish
+        </button>
+        <button type="button" class="btn btn-tg btn-sm" style="width: 100%;" onclick="setupTelegramMiniApp()">
+          2. 📲 Telegramda Mini App tugmasini chiqarish
         </button>
         <div id="tgStatusMsg" style="font-size: 0.85em; color: #0f172a;"></div>
       </div>
@@ -489,9 +493,9 @@
   <!-- Havola ulashish modali -->
   <div class="modal-backdrop" id="mobileModal">
     <div class="modal">
-      <h3>Ilova havolasi</h3>
+      <h3>Ilova havolasi va Telegram Mini App</h3>
       <p style="font-size: 0.86em; color: #334155;">
-        Ushbu havola orqali istalgan telefon yoki kompyuterdan internet orqali kirishingiz mumkin:
+        Ushbu havola brauzerda ham, Telegram bot ichidagi <strong>«🏦 Yagona Bank»</strong> menyu tugmasida ham ishlaydi:
       </p>
       <div id="mobileUrlBox" style="padding: 14px; background: #eef6ff; border: 2px dashed #1a73e8; border-radius: 12px; text-align: center; font-weight: 800; font-size: 0.95em; color: #1a73e8; word-break: break-all; user-select: all;">
         https://yagona-bank-mvp.onrender.com
@@ -562,8 +566,8 @@
       <input type="text" id="certHolderInput" placeholder="F.I.Sh. (Masalan: Abdusalomov Muslimbek)" />
       <button class="btn btn-primary" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
       <div id="certResultBox" style="display:none; padding:12px; background:#e6f4ea; border-radius:10px; font-size:0.85em;">
-        <strong style="color:#188038;">PDF yuklab olindi!</strong><br/>
-        QR-kodni brauzerda tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:#1a73e8;">Havolani ochish</a>
+        <strong style="color:#188038;">PDF tayyor!</strong><br/>
+        QR-kodni tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:#1a73e8;">Havolani ochish</a>
       </div>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
@@ -573,6 +577,33 @@
     let authToken = null;
     let appState = { cards: [], guardian: {}, orders: [], transactions: [], mobile_url: "" };
     let enteredPin = "";
+
+    // Telegram Mini App SDK ishga tushirish
+    const tgWebApp = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+    if (tgWebApp && tgWebApp.initData) {
+      tgWebApp.ready();
+      tgWebApp.expand();
+      if (tgWebApp.enableClosingConfirmation) {
+        tgWebApp.enableClosingConfirmation();
+      }
+      const tgUser = tgWebApp.initDataUnsafe && tgWebApp.initDataUnsafe.user;
+      if (tgUser && tgUser.first_name) {
+        document.getElementById("lockSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
+        document.getElementById("headerSubtitle").textContent = `✈️ Telegram Mini App • ${tgUser.first_name}`;
+      }
+    }
+
+    function haptic(type = "light") {
+      try {
+        if (tgWebApp && tgWebApp.HapticFeedback) {
+          if (type === "error" || type === "success" || type === "warning") {
+            tgWebApp.HapticFeedback.notificationOccurred(type);
+          } else {
+            tgWebApp.HapticFeedback.impactOccurred(type);
+          }
+        }
+      } catch (e) {}
+    }
 
     function numberToUzbekWords(num) {
       if (num === 0) return "nol";
@@ -666,13 +697,14 @@
 
     function pressPin(num) {
       if (enteredPin.length >= 4) return;
+      haptic("light");
       enteredPin += num;
       updateDots();
       if (enteredPin.length === 4) setTimeout(submitPin, 120);
     }
 
-    function backspacePin() { enteredPin = enteredPin.slice(0, -1); updateDots(); }
-    function clearPin() { enteredPin = ""; document.getElementById("pinError").textContent = ""; updateDots(); }
+    function backspacePin() { haptic("light"); enteredPin = enteredPin.slice(0, -1); updateDots(); }
+    function clearPin() { haptic("light"); enteredPin = ""; document.getElementById("pinError").textContent = ""; updateDots(); }
 
     async function submitPin() {
       const errEl = document.getElementById("pinError");
@@ -681,6 +713,7 @@
           method: "POST",
           body: JSON.stringify({ pin: enteredPin })
         });
+        haptic("success");
         authToken = res.token;
         enteredPin = "";
         updateDots();
@@ -689,6 +722,7 @@
         await loadState();
         speakText("Xush kelibsiz");
       } catch (err) {
+        haptic("error");
         enteredPin = "";
         updateDots();
         errEl.textContent = err.message;
@@ -822,13 +856,16 @@
         });
         closeModals();
         if (!res.require_otp) {
+          haptic("success");
           await loadState();
           speakText("Pul o'tkazmasi muvaffaqiyatli bajarildi");
           alert("O‘tkazma muvaffaqiyatli bajarildi!");
           return;
         }
+        haptic("warning");
         showOtpModal(res);
       } catch (err) {
+        haptic("error");
         errEl.textContent = err.message;
       }
     }
@@ -895,6 +932,28 @@
         statusEl.style.color = "#188038";
         statusEl.textContent = "Telegramga xabar bordi! Tekshirib ko‘ring.";
       } catch (err) {
+        statusEl.style.color = "#d93025";
+        statusEl.textContent = err.message;
+      }
+    }
+
+    async function setupTelegramMiniApp() {
+      const token = document.getElementById("tgTokenInput").value.trim();
+      const chatId = document.getElementById("tgChatIdInput").value.trim();
+      const statusEl = document.getElementById("tgStatusMsg");
+      statusEl.style.color = "#0369a1";
+      statusEl.textContent = "Telegram Mini App tugmasi o‘rnatilmoqda...";
+
+      try {
+        await apiFetch("/api/telegram/setup-miniapp", {
+          method: "POST",
+          body: JSON.stringify({ bot_token: token, chat_id: chatId })
+        });
+        haptic("success");
+        statusEl.style.color = "#188038";
+        statusEl.textContent = "Tayyor! Telegram botingizga kiring — pastda '🏦 Yagona Bank' tugmasi chiqdi!";
+      } catch (err) {
+        haptic("error");
         statusEl.style.color = "#d93025";
         statusEl.textContent = err.message;
       }
@@ -1024,6 +1083,7 @@
       if (!isFrozen) {
         if (!confirm("Kartani zudlik bilan muzlatmoqchimisiz?")) return;
         await apiFetch(`/api/cards/${id}/freeze`, { method: "POST" });
+        haptic("warning");
         await loadState();
         speakText("Karta muzlatildi");
       } else {
@@ -1051,11 +1111,13 @@
           method: "POST",
           body: JSON.stringify({ code })
         });
+        haptic("success");
         closeModals();
         document.getElementById("smsToast").classList.remove("show");
         await loadState();
         speakText("Tasdiqlandi va bajarildi");
       } catch (err) {
+        haptic("error");
         document.getElementById("otpError").textContent = err.message;
       }
     }

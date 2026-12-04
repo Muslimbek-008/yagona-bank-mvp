@@ -18,14 +18,13 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fpdf import FPDF
 from pydantic import BaseModel
 
-app = FastAPI(title="Yagona Bank API — Hardened Security")
+app = FastAPI(title="Yagona Bank API — Telegram Mini App")
 
 DB_PATH = "bank.db"
 SALT = "yagona_bank_2026_sec"
-SESSION_TTL_SECONDS = 600  # 10 daqiqa harakatsizlikdan so'ng sessiya tugaydi
+SESSION_TTL_SECONDS = 600
 WEAK_PINS = {"0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026"}
 
-# token -> {"expires": float, "ua_hash": str, "ip": str}
 active_sessions: dict[str, dict] = {}
 ip_requests: dict[str, list[float]] = defaultdict(list)
 
@@ -52,7 +51,8 @@ async def security_middleware(request: Request, call_next):
 
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
+    # Faqat o'z domenimiz va Telegram Mini App ichida ochilishiga ruxsat beriladi
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
 
@@ -124,27 +124,38 @@ def clean_latin(text: str) -> str:
     return text.encode("latin-1", errors="replace").decode("latin-1")
 
 
-def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool, str]:
+def telegram_api_post(bot_token: str, method: str, payload_dict: dict) -> tuple[bool, str]:
     token = bot_token.strip()
-    cid = chat_id.strip()
-    if not token or not cid:
-        return False, "Bot Token yoki Chat ID kiritilmagan"
+    if not token:
+        return False, "Bot Token kiritilmagan"
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({"chat_id": cid, "text": text}).encode("utf-8")
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    payload = json.dumps(payload_dict).encode("utf-8")
     req = urllib.request.Request(
         url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with urllib.request.urlopen(req, timeout=7) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("ok"):
-                return True, "Yuborildi"
+                return True, "OK"
             return False, data.get("description", "Telegram xatosi")
     except urllib.error.HTTPError as e:
-        return False, f"Telegram API xatosi ({e.code})"
+        err_body = e.read().decode("utf-8", errors="ignore")
+        try:
+            desc = json.loads(err_body).get("description", f"HTTP {e.code}")
+        except Exception:
+            desc = f"Telegram API xatosi ({e.code})"
+        return False, desc
     except Exception as e:
         return False, f"Ulanish xatosi: {str(e)}"
+
+
+def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool, str]:
+    cid = chat_id.strip()
+    if not cid:
+        return False, "Chat ID kiritilmagan"
+    return telegram_api_post(bot_token, "sendMessage", {"chat_id": cid, "text": text})
 
 
 def get_db():
@@ -277,6 +288,15 @@ def verify_session(x_token: Optional[str], request: Request):
         raise HTTPException(status_code=401, detail="Qurilma mos kelmadi. Qayta kiring.")
 
     sess["expires"] = now + SESSION_TTL_SECONDS
+
+
+def resolve_bot_token(incoming_token: str) -> str:
+    t = incoming_token.strip()
+    if "..." in t or not t:
+        with get_db() as conn:
+            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+            return row["tg_bot_token"].strip() if row else ""
+    return t
 
 
 class LoginReq(BaseModel):
@@ -630,12 +650,7 @@ def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = He
 @app.post("/api/telegram/detect-chat")
 def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[str] = Header(None)):
     verify_session(x_token, request)
-    token = data.bot_token.strip()
-    if "..." in token or not token:
-        with get_db() as conn:
-            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
-            token = row["tg_bot_token"].strip() if row else ""
-
+    token = resolve_bot_token(data.bot_token)
     if not token:
         raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
 
@@ -669,12 +684,7 @@ def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[
 @app.post("/api/telegram/test")
 def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
     verify_session(x_token, request)
-    token = data.bot_token.strip()
-    if "..." in token or not token:
-        with get_db() as conn:
-            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
-            token = row["tg_bot_token"].strip() if row else ""
-
+    token = resolve_bot_token(data.bot_token)
     ok, err = send_telegram_message(
         token,
         data.chat_id,
@@ -683,6 +693,58 @@ def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optiona
     if not ok:
         raise HTTPException(status_code=400, detail=err)
     return {"ok": True}
+
+
+@app.post("/api/telegram/setup-miniapp")
+def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
+    verify_session(x_token, request)
+    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+
+    token = resolve_bot_token(data.bot_token)
+    if not token:
+        raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
+
+    app_url = get_public_base_url(request)
+    if not app_url.startswith("https://"):
+        raise HTTPException(
+            status_code=400,
+            detail="Telegram Mini App faqat HTTPS manzilda ishlaydi. Ilovani Render.com havolasidan oching.",
+        )
+
+    # 1. Botning pastki chap menyu tugmasiga Mini App o'rnatish
+    menu_ok, menu_err = telegram_api_post(
+        token,
+        "setChatMenuButton",
+        {
+            "menu_button": {
+                "type": "web_app",
+                "text": "🏦 Yagona Bank",
+                "web_app": {"url": app_url},
+            }
+        },
+    )
+    if not menu_ok:
+        raise HTTPException(status_code=400, detail=f"Mini App menyusi xatosi: {menu_err}")
+
+    # 2. Chatga darhol bosib kirish uchun katta tugma yuborish
+    cid = data.chat_id.strip()
+    if cid:
+        telegram_api_post(
+            token,
+            "sendMessage",
+            {
+                "chat_id": cid,
+                "text": "📲 Yagona Bank Mini App tayyor! Quyidagi tugmani bosib ilovani to'g'ridan-to'g'ri Telegram ichida oching:",
+                "reply_markup": {
+                    "inline_keyboard": [
+                        [{"text": "🏦 Yagona Bankni ochish", "web_app": {"url": app_url}}]
+                    ]
+                },
+            },
+        )
+
+    log_audit("Telegram Mini App ulandi", f"URL: {app_url}", client_ip, "success")
+    return {"ok": True, "url": app_url}
 
 
 @app.post("/api/settings")
@@ -700,7 +762,6 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
     with get_db() as conn:
         existing = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
         incoming_token = data.tg_bot_token.strip()
-        # Agar foydalanuvchi maskalangan tokenni o'zgartirmagan bo'lsa, bazadagi asl token saqlanadi
         final_token = existing["tg_bot_token"] if "..." in incoming_token else incoming_token
 
         conn.execute(
