@@ -1,5 +1,4 @@
-fastapi
+fastapi==0.115.12
 uvicorn
 fpdf2
 qrcode[pil]
-pydantic
