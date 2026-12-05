@@ -15,36 +15,41 @@ from typing import Optional
 
 import qrcode
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fpdf import FPDF
+from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
-app = FastAPI(title="Yagona Bank API — Telegram Mini App")
+app = FastAPI(title="Yagona Bank — Mobile FinTech Platform")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "bank.db")
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
 
-SALT = "yagona_bank_2026_sec"
-SESSION_TTL_SECONDS = 600
-WEAK_PINS = {"0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026"}
+SESSION_TTL_SECONDS = 900
+WEAK_PINS = {
+    "0000", "1111", "2222", "3333", "4444", "5555",
+    "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026",
+}
 
 active_sessions: dict[str, dict] = {}
 ip_requests: dict[str, list[float]] = defaultdict(list)
-
-failed_attempts = 0
-locked_until = 0.0
-pending_otp: Optional[dict] = None
+login_failures: dict[str, dict] = defaultdict(lambda: {"count": 0, "locked_until": 0.0})
+pending_otps: dict[int, dict] = {}
 
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    client_ip = (
+        request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+        .split(",")[0]
+        .strip()
+    )
 
     if request.url.path.startswith("/api/"):
         now = time.time()
         recent = [t for t in ip_requests[client_ip] if now - t < 60.0]
-        if len(recent) >= 30:
+        if len(recent) >= 45:
             return Response(
                 content=json.dumps({"detail": "Juda ko'p so'rov yuborildi. 1 daqiqa kuting."}),
                 status_code=429,
@@ -55,9 +60,19 @@ async def security_middleware(request: Request, call_next):
 
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    response.headers["Content-Security-Policy"] = (
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    )
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+def get_client_ip(request: Request) -> str:
+    return (
+        request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
+        .split(",")[0]
+        .strip()
+    )
 
 
 def get_local_ip() -> str:
@@ -79,8 +94,8 @@ def get_public_base_url(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-def hash_pin(pin: str) -> str:
-    return hashlib.sha256((SALT + pin).encode("utf-8")).hexdigest()
+def hash_pin(pin: str, salt: str) -> str:
+    return hashlib.sha256((salt + ":" + pin).encode("utf-8")).hexdigest()
 
 
 def ua_fingerprint(request: Request) -> str:
@@ -102,9 +117,20 @@ def sanitize_text(val: str, max_len: int = 120) -> str:
     return html.escape(cleaned, quote=True)
 
 
-def parse_balance(bal_str: str) -> int:
-    digits = "".join(ch for ch in bal_str if ch.isdigit())
-    return int(digits) if digits else 0
+def normalize_phone(phone: str) -> str:
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    if len(digits) == 9:
+        digits = "998" + digits
+    if len(digits) == 12 and digits.startswith("998"):
+        return f"+{digits[:3]} {digits[3:5]} {digits[5:8]}-{digits[8:10]}-{digits[10:12]}"
+    return phone.strip()
+
+
+def format_card_mask(digits16: str) -> str:
+    d = "".join(ch for ch in digits16 if ch.isdigit())
+    if len(d) == 16:
+        return f"{d[:4]} {d[4:6]}** **** {d[12:]}"
+    return digits16
 
 
 def format_balance(amount: int) -> str:
@@ -167,42 +193,62 @@ def get_db():
     return conn
 
 
-def log_audit(event: str, detail: str, ip: str = "127.0.0.1", level: str = "info"):
+def log_audit(user_id: int, event: str, detail: str, ip: str = "127.0.0.1", level: str = "info"):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
     with get_db() as conn:
         conn.execute(
-            "INSERT INTO audit_logs (event, detail, ip, level, created_at) VALUES (?, ?, ?, ?, ?)",
-            (sanitize_text(event, 80), sanitize_text(detail, 200), sanitize_text(ip, 64), level, now_str),
+            "INSERT INTO user_audit_logs (user_id, event, detail, ip, level, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, sanitize_text(event, 80), sanitize_text(detail, 200), sanitize_text(ip, 64), level, now_str),
         )
 
 
 def init_db():
     with get_db() as conn:
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS cards (
+            CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                phone TEXT UNIQUE NOT NULL,
+                full_name TEXT NOT NULL,
+                pin_salt TEXT NOT NULL,
+                pin_hash TEXT NOT NULL,
+                guardian_name TEXT NOT NULL DEFAULT 'Yaqin qarindosh',
+                guardian_phone TEXT NOT NULL DEFAULT '',
+                guardian_enabled INTEGER NOT NULL DEFAULT 1,
+                tg_bot_token TEXT NOT NULL DEFAULT '',
+                tg_chat_id TEXT NOT NULL DEFAULT '',
+                transfer_limit INTEGER NOT NULL DEFAULT 500000,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_cards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
                 bank TEXT NOT NULL,
-                type TEXT NOT NULL,
-                number TEXT NOT NULL,
-                balance TEXT NOT NULL,
+                card_type TEXT NOT NULL,
+                card_digits TEXT NOT NULL,
+                card_masked TEXT NOT NULL,
+                balance INTEGER NOT NULL DEFAULT 0,
+                theme TEXT NOT NULL DEFAULT 'blue',
                 frozen INTEGER NOT NULL DEFAULT 0
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS settings (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                pin_hash TEXT NOT NULL,
-                guardian_name TEXT NOT NULL,
-                guardian_phone TEXT NOT NULL,
-                guardian_enabled INTEGER NOT NULL DEFAULT 1,
-                tg_bot_token TEXT NOT NULL DEFAULT '',
-                tg_chat_id TEXT NOT NULL DEFAULT '',
-                transfer_limit INTEGER NOT NULL DEFAULT 500000
+            CREATE TABLE IF NOT EXISTS user_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                tx_type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                title TEXT NOT NULL,
+                card_info TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                created_at TEXT NOT NULL
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS orders (
+            CREATE TABLE IF NOT EXISTS user_orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
                 bank TEXT NOT NULL,
                 address TEXT NOT NULL,
                 status TEXT NOT NULL,
@@ -210,26 +256,18 @@ def init_db():
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS transactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                tx_type TEXT NOT NULL,
-                title TEXT NOT NULL,
-                card_info TEXT NOT NULL,
-                amount_str TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-        """)
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS certificates (
+            CREATE TABLE IF NOT EXISTS user_certificates (
                 cert_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
                 doc_type TEXT NOT NULL,
                 holder_name TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
         """)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS audit_logs (
+            CREATE TABLE IF NOT EXISTS user_audit_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
                 event TEXT NOT NULL,
                 detail TEXT NOT NULL,
                 ip TEXT NOT NULL,
@@ -238,43 +276,42 @@ def init_db():
             )
         """)
 
-        for col_sql in [
-            "ALTER TABLE settings ADD COLUMN tg_bot_token TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE settings ADD COLUMN tg_chat_id TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE settings ADD COLUMN transfer_limit INTEGER NOT NULL DEFAULT 500000",
-        ]:
-            try:
-                conn.execute(col_sql)
-            except sqlite3.OperationalError:
-                pass
-
-        if conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 0:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+            now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+            salt = "demo_salt_2026"
+            cur = conn.execute(
+                """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 1, 500000, ?)""",
+                (
+                    "+998 90 123-45-67",
+                    "Abdusalomov Muslimbek",
+                    salt,
+                    hash_pin("1234", salt),
+                    "Oila nazorati (Vasiy)",
+                    "+998 91 987-65-43",
+                    now_str,
+                ),
+            )
+            demo_uid = cur.lastrowid
             conn.executemany(
-                "INSERT INTO cards (bank, type, number, balance, frozen) VALUES (?, ?, ?, ?, ?)",
+                """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
                 [
-                    ("Xalq banki (Pensiya)", "Humo", "9860 **** **** 4521", "1 450 000 so'm", 0),
-                    ("Kapitalbank", "Uzcard", "8600 **** **** 1094", "620 000 so'm", 0),
+                    (demo_uid, "Xalq banki (Pensiya)", "Humo", "9860120145894521", "9860 12** **** 4521", 1450000, "emerald"),
+                    (demo_uid, "Kapitalbank", "Uzcard", "8600490277311094", "8600 49** **** 1094", 620000, "blue"),
                 ],
             )
-
-        if conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0:
             conn.execute(
-                """INSERT INTO settings (id, pin_hash, guardian_name, guardian_phone, guardian_enabled, tg_bot_token, tg_chat_id, transfer_limit)
-                   VALUES (1, ?, ?, ?, 1, '', '', 500000)""",
-                (hash_pin("1234"), "Alisher (O'g'li)", "+998 90 123-45-67"),
-            )
-
-        if conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] == 0:
-            conn.execute(
-                """INSERT INTO transactions (tx_type, title, card_info, amount_str, created_at)
-                   VALUES ('in', 'Pensiya jamg''armasi (Oylik to''lov)', 'Xalq banki (Pensiya)', '+ 1 450 000 so''m', '01.12.2026 09:30')"""
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'pension', 'Pensiya jamg''armasi (Oylik)', 'Xalq banki (Pensiya)', 1450000, ?)""",
+                (demo_uid, now_str),
             )
 
 
 init_db()
 
 
-def verify_session(x_token: Optional[str], request: Request):
+def get_current_user_id(x_token: Optional[str], request: Request) -> int:
     if not x_token or x_token not in active_sessions:
         raise HTTPException(status_code=401, detail="Sessiya faol emas. Qayta kiring.")
 
@@ -282,28 +319,74 @@ def verify_session(x_token: Optional[str], request: Request):
     now = time.time()
     if now > sess["expires"]:
         del active_sessions[x_token]
-        raise HTTPException(status_code=401, detail="Sessiya vaqti tugadi (10 daqiqa). Qayta kiring.")
+        raise HTTPException(status_code=401, detail="Sessiya vaqti tugadi. Qayta kiring.")
 
     if sess["ua_hash"] != ua_fingerprint(request):
+        uid = sess["user_id"]
         del active_sessions[x_token]
-        client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
-        log_audit("Xavfsizlik ogohlantirishi", "Token boshqa brauzerdan ishlatilishiga urinildi", client_ip, "danger")
+        log_audit(uid, "Xavfsizlik ogohlantirishi", "Token boshqa brauzerdan ishlatilishiga urinildi", get_client_ip(request), "danger")
         raise HTTPException(status_code=401, detail="Qurilma mos kelmadi. Qayta kiring.")
 
     sess["expires"] = now + SESSION_TTL_SECONDS
+    return sess["user_id"]
 
 
-def resolve_bot_token(incoming_token: str) -> str:
+def resolve_bot_token(user_id: int, incoming_token: str) -> str:
     t = incoming_token.strip()
     if "..." in t or not t:
         with get_db() as conn:
-            row = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+            row = conn.execute("SELECT tg_bot_token FROM users WHERE id = ?", (user_id,)).fetchone()
             return row["tg_bot_token"].strip() if row else ""
     return t
 
 
-class LoginReq(BaseModel):
+def notify_user_tg(user_id: int, title: str, body: str):
+    with get_db() as conn:
+        u = conn.execute(
+            "SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+    if u and u["guardian_enabled"] and u["tg_bot_token"] and u["tg_chat_id"]:
+        now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+        send_telegram_message(u["tg_bot_token"], u["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
+
+
+# --- Pydantic modellari ---
+
+class RegisterReq(BaseModel):
+    full_name: str
+    phone: str
     pin: str
+
+
+class LoginReq(BaseModel):
+    phone: str
+    pin: str
+
+
+class AddCardReq(BaseModel):
+    bank: str
+    card_type: str
+    card_number: str
+    theme: str = "blue"
+    initial_balance: int = 0
+
+
+class TopupReq(BaseModel):
+    amount: int
+
+
+class TransferReq(BaseModel):
+    from_card_id: int
+    to_card: str
+    amount: int
+
+
+class PayReq(BaseModel):
+    from_card_id: int
+    category: str
+    provider: str
+    account: str
+    amount: int
 
 
 class OtpReq(BaseModel):
@@ -313,17 +396,12 @@ class OtpReq(BaseModel):
     address: Optional[str] = None
 
 
-class TransferReq(BaseModel):
-    from_card_id: int
-    to_card: str
-    amount: int
-
-
 class OtpVerifyReq(BaseModel):
     code: str
 
 
 class SettingsReq(BaseModel):
+    full_name: str
     guardian_name: str
     guardian_phone: str
     guardian_enabled: bool
@@ -351,188 +429,413 @@ class CertReq(BaseModel):
     holder_name: str
 
 
+# --- PWA va Frontend endpointlari ---
+
+def render_app_icon(size: int) -> bytes:
+    img = Image.new("RGBA", (size, size), (26, 115, 232, 255))
+    draw = ImageDraw.Draw(img)
+    pad = int(size * 0.14)
+    draw.rounded_rectangle(
+        [pad, pad, size - pad, size - pad],
+        radius=int(size * 0.2),
+        fill=(255, 255, 255, 255),
+    )
+    inner = int(size * 0.28)
+    draw.rounded_rectangle(
+        [inner, inner, size - inner, size - inner],
+        radius=int(size * 0.12),
+        fill=(15, 23, 42, 255),
+    )
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@app.get("/icon-192.png")
+def get_icon_192():
+    return Response(content=render_app_icon(192), media_type="image/png")
+
+
+@app.get("/icon-512.png")
+def get_icon_512():
+    return Response(content=render_app_icon(512), media_type="image/png")
+
+
+@app.get("/manifest.json")
+def get_manifest():
+    return JSONResponse(
+        content={
+            "name": "Yagona Bank — Raqamli Bank",
+            "short_name": "Yagona Bank",
+            "description": "Keksalar va oilalar uchun himoyalangan raqamli bank ilovasi",
+            "start_url": "/",
+            "display": "standalone",
+            "background_color": "#f4f6f9",
+            "theme_color": "#1a73e8",
+            "orientation": "portrait",
+            "icons": [
+                {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+            ],
+        }
+    )
+
+
+@app.get("/sw.js")
+def get_service_worker():
+    sw_code = """
+    const CACHE_NAME = 'yagona-bank-v2';
+    self.addEventListener('install', (e) => {
+      self.skipWaiting();
+    });
+    self.addEventListener('activate', (e) => {
+      e.waitUntil(clients.claim());
+    });
+    self.addEventListener('fetch', (e) => {
+      if (e.request.method !== 'GET') return;
+      e.respondWith(
+        fetch(e.request).catch(() => caches.match(e.request))
+      );
+    });
+    """
+    return Response(content=sw_code, media_type="application/javascript")
+
+
 @app.get("/")
 def serve_frontend():
     if not os.path.exists(INDEX_PATH):
         return HTMLResponse(
-            content="<h3>Xato: Serverda index.html fayli topilmadi.</h3><p>GitHub repozitoriysiga index.html faylini yuklang.</p>",
+            content="<h3>Serverda index.html topilmadi.</h3>",
             status_code=500,
         )
     return FileResponse(INDEX_PATH)
 
 
-@app.post("/api/login")
-def login(data: LoginReq, request: Request):
-    global failed_attempts, locked_until
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+# --- Auth: Ro'yxatdan o'tish va Kirish ---
 
-    now = time.time()
-    if now < locked_until:
-        rem = int(locked_until - now)
-        raise HTTPException(status_code=429, detail=f"Tizim bloklangan. {rem} soniya kuting.")
+@app.post("/api/register")
+def register_user(data: RegisterReq, request: Request):
+    client_ip = get_client_ip(request)
+    full_name = sanitize_text(data.full_name, 70)
+    if len(full_name) < 3:
+        raise HTTPException(status_code=400, detail="Ism va familiyangizni to'liq kiriting")
+
+    phone = normalize_phone(data.phone)
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    if len(digits) < 9:
+        raise HTTPException(status_code=400, detail="Telefon raqamini to'g'ri kiriting (masalan: 90 123 45 67)")
+
+    if len(data.pin) != 4 or not data.pin.isdigit():
+        raise HTTPException(status_code=400, detail="PIN-kod aniq 4 ta raqam bo'lishi kerak")
+    if data.pin in WEAK_PINS:
+        raise HTTPException(status_code=400, detail="Juda oddiy PIN (1234, 1111) mumkin emas! Boshqa kod tanlang.")
+
+    salt = secrets.token_hex(8)
+    pin_h = hash_pin(data.pin, salt)
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
     with get_db() as conn:
-        row = conn.execute("SELECT pin_hash FROM settings WHERE id = 1").fetchone()
+        exists = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
+        if exists:
+            raise HTTPException(status_code=400, detail="Bu telefon raqami allaqachon ro'yxatdan o'tgan. Kirish oynasidan kiring.")
 
-    if hash_pin(data.pin) == row["pin_hash"]:
-        failed_attempts = 0
-        token = secrets.token_urlsafe(24)
-        active_sessions[token] = {
-            "expires": now + SESSION_TTL_SECONDS,
-            "ua_hash": ua_fingerprint(request),
-            "ip": client_ip,
-        }
-        log_audit("Muvaffaqiyatli kirish", "PIN-kod tasdiqlandi (10 daqiqalik sessiya)", client_ip, "success")
-        return {"ok": True, "token": token}
+        cur = conn.execute(
+            """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, created_at)
+               VALUES (?, ?, ?, ?, 'Yaqin qarindosh', '', 1, 500000, ?)""",
+            (phone, full_name, salt, pin_h, now_str),
+        )
+        uid = cur.lastrowid
 
-    failed_attempts += 1
-    if failed_attempts >= 3:
-        locked_until = now + 30
-        log_audit("Tizim bloklandi", "3 marta noto'g'ri PIN terildi (30s blok)", client_ip, "danger")
-        raise HTTPException(status_code=429, detail="3 marta xato terildi. 30 soniya kuting.")
+        # Yangi foydalanuvchiga 1 ta boshlang'ich virtual karta yaratish
+        rand_mid = f"{secrets.randbelow(8999)+1000}{secrets.randbelow(8999)+1000}"
+        card_digits = f"9860{rand_mid}2026"
+        conn.execute(
+            """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
+               VALUES (?, 'Yagona Virtual', 'Humo', ?, ?, 250000, 'indigo', 0)""",
+            (uid, card_digits, format_card_mask(card_digits)),
+        )
+        conn.execute(
+            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+               VALUES (?, 'in', 'bonus', 'Yangi mijoz bonusi', 'Yagona Virtual (Humo)', 250000, ?)""",
+            (uid, now_str),
+        )
 
-    log_audit("Xato PIN urinishi", f"Noto'g'ri kod kiritildi ({failed_attempts}/3)", client_ip, "warning")
-    raise HTTPException(
-        status_code=401,
-        detail=f"Xato PIN! Qolgan urinishlar: {3 - failed_attempts}",
-    )
+    token = secrets.token_urlsafe(24)
+    active_sessions[token] = {
+        "user_id": uid,
+        "expires": time.time() + SESSION_TTL_SECONDS,
+        "ua_hash": ua_fingerprint(request),
+    }
+    log_audit(uid, "Yangi akkaunt ochildi", f"{full_name} ({phone})", client_ip, "success")
+    return {"ok": True, "token": token}
+
+
+@app.post("/api/login")
+def login_user(data: LoginReq, request: Request):
+    client_ip = get_client_ip(request)
+    now = time.time()
+    fail_info = login_failures[client_ip]
+    if now < fail_info["locked_until"]:
+        rem = int(fail_info["locked_until"] - now)
+        raise HTTPException(status_code=429, detail=f"Tizim bloklangan. {rem} soniya kuting.")
+
+    phone = normalize_phone(data.phone)
+    with get_db() as conn:
+        user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
+
+    if not user or hash_pin(data.pin, user["pin_salt"]) != user["pin_hash"]:
+        fail_info["count"] += 1
+        if fail_info["count"] >= 3:
+            fail_info["locked_until"] = now + 30
+            if user:
+                log_audit(user["id"], "Tizim bloklandi", "3 marta xato PIN terildi (30s blok)", client_ip, "danger")
+            raise HTTPException(status_code=429, detail="3 marta xato terildi. 30 soniya kuting.")
+        if user:
+            log_audit(user["id"], "Xato PIN urinishi", f"Noto'g'ri kod ({fail_info['count']}/3)", client_ip, "warning")
+        raise HTTPException(
+            status_code=401,
+            detail=f"Telefon yoki PIN-kod noto'g'ri! Qolgan urinish: {3 - fail_info['count']}",
+        )
+
+    fail_info["count"] = 0
+    token = secrets.token_urlsafe(24)
+    active_sessions[token] = {
+        "user_id": user["id"],
+        "expires": now + SESSION_TTL_SECONDS,
+        "ua_hash": ua_fingerprint(request),
+    }
+    log_audit(user["id"], "Tizimga kirildi", f"{user['phone']} muvaffaqiyatli kirdi", client_ip, "success")
+    return {"ok": True, "token": token}
 
 
 @app.post("/api/logout")
-def logout(request: Request, x_token: Optional[str] = Header(None)):
+def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     if x_token and x_token in active_sessions:
+        uid = active_sessions[x_token]["user_id"]
         del active_sessions[x_token]
-        client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
-        log_audit("Tizimdan chiqildi", "Sessiya xavfsiz yakunlandi", client_ip, "info")
+        log_audit(uid, "Tizimdan chiqildi", "Sessiya yakunlandi", get_client_ip(request), "info")
     return {"ok": True}
 
 
+# --- Foydalanuvchi holati va Kartalar ---
+
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
+    uid = get_current_user_id(x_token, request)
     with get_db() as conn:
-        cards = [dict(r) for r in conn.execute("SELECT * FROM cards").fetchall()]
-        s = conn.execute(
-            """SELECT guardian_name, guardian_phone, guardian_enabled, tg_bot_token, tg_chat_id, transfer_limit
-               FROM settings WHERE id = 1"""
-        ).fetchone()
-        orders = [dict(r) for r in conn.execute("SELECT * FROM orders ORDER BY id DESC").fetchall()]
-        txs = [dict(r) for r in conn.execute("SELECT * FROM transactions ORDER BY id DESC LIMIT 15").fetchall()]
+        u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+        cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
+        txs = [dict(r) for r in conn.execute("SELECT * FROM user_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25", (uid,)).fetchall()]
+        orders = [dict(r) for r in conn.execute("SELECT * FROM user_orders WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
 
-    tg_connected = bool(s["tg_bot_token"].strip() and s["tg_chat_id"].strip())
+    total_balance = sum(c["balance"] for c in cards if not c["frozen"])
+    tg_connected = bool(u["tg_bot_token"].strip() and u["tg_chat_id"].strip())
+
     return {
-        "cards": cards,
-        "guardian": {
-            "name": s["guardian_name"],
-            "phone": s["guardian_phone"],
-            "enabled": bool(s["guardian_enabled"]),
-            "tg_bot_token_masked": mask_secret_token(s["tg_bot_token"]),
-            "tg_chat_id": s["tg_chat_id"],
+        "user": {
+            "id": u["id"],
+            "full_name": u["full_name"],
+            "phone": u["phone"],
+            "guardian_name": u["guardian_name"],
+            "guardian_phone": u["guardian_phone"],
+            "guardian_enabled": bool(u["guardian_enabled"]),
+            "tg_bot_token_masked": mask_secret_token(u["tg_bot_token"]),
+            "tg_chat_id": u["tg_chat_id"],
             "tg_connected": tg_connected,
-            "transfer_limit": s["transfer_limit"],
+            "transfer_limit": u["transfer_limit"],
         },
-        "orders": orders,
+        "total_balance": total_balance,
+        "cards": cards,
         "transactions": txs,
+        "orders": orders,
         "mobile_url": get_public_base_url(request),
     }
 
 
-@app.get("/api/audit-logs")
-def get_audit_logs(request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
+@app.post("/api/cards/add")
+def add_card(data: AddCardReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+
+    digits = "".join(ch for ch in data.card_number if ch.isdigit())
+    if len(digits) != 16:
+        raise HTTPException(status_code=400, detail="Karta raqami aniq 16 ta raqamdan iborat bo'lishi kerak")
+    if data.initial_balance < 0 or data.initial_balance > 500_000_000:
+        raise HTTPException(status_code=400, detail="Boshlang'ich balans noto'g'ri")
+
+    safe_bank = sanitize_text(data.bank, 45) or "Tijorat banki"
+    safe_type = sanitize_text(data.card_type, 20) or "Humo"
+    allowed_themes = {"blue", "emerald", "indigo", "amber", "dark"}
+    theme = data.theme if data.theme in allowed_themes else "blue"
+
     with get_db() as conn:
-        logs = [dict(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 30").fetchall()]
-    return {"logs": logs}
+        dup = conn.execute("SELECT id FROM user_cards WHERE card_digits = ?", (digits,)).fetchone()
+        if dup:
+            raise HTTPException(status_code=400, detail="Bu karta raqami tizimda allaqachon mavjud")
+
+        conn.execute(
+            """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
+            (uid, safe_bank, safe_type, digits, format_card_mask(digits), data.initial_balance, theme),
+        )
+        if data.initial_balance > 0:
+            now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'topup', 'Karta qo''shildi (Boshlang''ich balans)', ?, ?, ?)""",
+                (uid, safe_bank, data.initial_balance, now_str),
+            )
+
+    log_audit(uid, "Yangi karta ulandi", f"{safe_bank} ({format_card_mask(digits)})", client_ip, "success")
+    return {"ok": True}
 
 
-def notify_guardian_alert(title: str, body: str):
+@app.post("/api/cards/{card_id}/topup")
+def topup_card(card_id: int, data: TopupReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+
+    if data.amount < 1000 or data.amount > 100_000_000:
+        raise HTTPException(status_code=400, detail="To'ldirish summasi 1 000 dan 100 000 000 so'mgacha")
+
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     with get_db() as conn:
-        s = conn.execute(
-            "SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM settings WHERE id = 1"
-        ).fetchone()
-    if s and s["guardian_enabled"] and s["tg_bot_token"] and s["tg_chat_id"]:
-        now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        send_telegram_message(s["tg_bot_token"], s["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        if c["frozen"]:
+            raise HTTPException(status_code=400, detail="Muzlatilgan kartani to'ldirib bo'lmaydi")
+
+        conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
+        conn.execute(
+            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+               VALUES (?, 'in', 'topup', 'Hisobni to''ldirish (Kirim)', ?, ?, ?)""",
+            (uid, c["bank"], data.amount, now_str),
+        )
+
+    log_audit(uid, "Hisob to'ldirildi", f"{c['bank']}: +{format_balance(data.amount)}", client_ip, "success")
+    return {"ok": True}
 
 
 @app.post("/api/cards/{card_id}/freeze")
 def freeze_card(card_id: int, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
     with get_db() as conn:
-        c = conn.execute("SELECT bank FROM cards WHERE id = ?", (card_id,)).fetchone()
-        conn.execute("UPDATE cards SET frozen = 1 WHERE id = ?", (card_id,))
-    bank_name = c["bank"] if c else f"ID:{card_id}"
-    log_audit("SOS: Karta muzlatildi", f"{bank_name} kartasi bloklandi", client_ip, "danger")
-    notify_guardian_alert(
+        c = conn.execute("SELECT bank FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        conn.execute("UPDATE user_cards SET frozen = 1 WHERE id = ? AND user_id = ?", (card_id, uid))
+
+    log_audit(uid, "SOS: Karta muzlatildi", f"{c['bank']} kartasi bloklandi", client_ip, "danger")
+    notify_user_tg(
+        uid,
         "🚨 YAGONA BANK — SOS OGOHLANTIRISH!",
-        f"Karta zudlik bilan muzlatildi: {bank_name}\nUsul: SOS tugmasi orqali\nKartani qayta faollashtirish uchun 2FA tasdig'ingiz talab qilinadi.",
+        f"Karta zudlik bilan muzlatildi: {c['bank']}\nKartani qayta faollashtirish uchun 2FA tasdig'ingiz talab qilinadi.",
     )
     return {"ok": True}
 
 
-def execute_transfer_db(from_card_id: int, to_card: str, amount: int, client_ip: str):
+@app.delete("/api/cards/{card_id}")
+def delete_card(card_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+    with get_db() as conn:
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        conn.execute("DELETE FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid))
+
+    log_audit(uid, "Karta o'chirildi", f"{c['bank']} ({c['card_masked']})", client_ip, "warning")
+    return {"ok": True}
+
+
+# --- O'tkazmalar (P2P) va To'lovlar (Kommunal / Mobil) ---
+
+def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, client_ip: str):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-    masked_to = f"{to_card[:4]} **** **** {to_card[-4:]}" if len(to_card) >= 8 else to_card
+    masked_to = format_card_mask(to_card)
     amount_fmt = format_balance(amount)
 
     with get_db() as conn:
-        c = conn.execute("SELECT * FROM cards WHERE id = ?", (from_card_id,)).fetchone()
+        sender_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
         if not c:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Muzlatilgan kartadan pul o'tkazib bo'lmaydi")
-        cur_bal = parse_balance(c["balance"])
-        if amount > cur_bal:
+        if amount > c["balance"]:
             raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
 
-        new_bal_str = format_balance(cur_bal - amount)
-        conn.execute("UPDATE cards SET balance = ? WHERE id = ?", (new_bal_str, from_card_id))
-        conn.execute(
-            "INSERT INTO transactions (tx_type, title, card_info, amount_str, created_at) VALUES (?, ?, ?, ?, ?)",
-            ("out", f"P2P o'tkazma ({masked_to})", c["bank"], f"- {amount_fmt}", now_str),
-        )
-        s = conn.execute("SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM settings WHERE id = 1").fetchone()
+        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (amount, from_card_id))
 
-    log_audit("Pul o'tkazmasi bajarildi", f"{c['bank']} -> {masked_to}: {amount_fmt}", client_ip, "success")
-    if s and s["guardian_enabled"] and s["tg_bot_token"] and s["tg_chat_id"]:
-        send_telegram_message(
-            s["tg_bot_token"],
-            s["tg_chat_id"],
-            f"💸 YAGONA BANK — O'TKAZMA XABARNOMASI\n\nKartadan: {c['bank']}\nQabul qiluvchi: {masked_to}\nSumma: {amount_fmt}\nVaqt: {now_str}",
-        )
-
-
-def execute_sensitive_action(action_data: dict, client_ip: str):
-    if action_data["action"] == "unfreeze":
-        with get_db() as conn:
-            c = conn.execute("SELECT bank FROM cards WHERE id = ?", (action_data["card_id"],)).fetchone()
-            conn.execute("UPDATE cards SET frozen = 0 WHERE id = ?", (action_data["card_id"],))
-        bank_name = c["bank"] if c else ""
-        log_audit("Karta faollashtirildi", f"{bank_name} kartasi blokdan chiqarildi", client_ip, "success")
-    elif action_data["action"] == "order_card":
-        now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        safe_bank = sanitize_text(action_data["bank"], 60)
-        safe_addr = sanitize_text(action_data["address"], 140)
-        with get_db() as conn:
+        # Agar qabul qiluvchi karta ham tizimdagi foydalanuvchiga tegishli bo'lsa, uning hisobiga o'tkazamiz
+        recipient_card = conn.execute("SELECT * FROM user_cards WHERE card_digits = ?", (to_card,)).fetchone()
+        title_out = f"O'tkazma ({masked_to})"
+        if recipient_card:
+            rec_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (recipient_card["user_id"],)).fetchone()
+            rec_name = rec_user["full_name"] if rec_user else "Mijoz"
+            title_out = f"O'tkazma: {rec_name} ({masked_to})"
+            conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (amount, recipient_card["id"]))
             conn.execute(
-                "INSERT INTO orders (bank, address, status, created_at) VALUES (?, ?, ?, ?)",
-                (safe_bank, safe_addr, "Kuryerga topshirildi", now_str),
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'transfer', ?, ?, ?, ?)""",
+                (
+                    recipient_card["user_id"],
+                    f"Kirim: {sender_user['full_name']}",
+                    recipient_card["bank"],
+                    amount,
+                    now_str,
+                ),
             )
-        log_audit("Yangi karta buyurtmasi", f"{safe_bank} ({safe_addr})", client_ip, "info")
-    elif action_data["action"] == "transfer":
-        execute_transfer_db(
-            action_data["from_card_id"],
-            action_data["to_card"],
-            action_data["amount"],
-            client_ip,
+
+        conn.execute(
+            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+               VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
+            (uid, title_out, c["bank"], amount, now_str),
         )
 
+    log_audit(uid, "P2P o'tkazma bajarildi", f"{c['bank']} -> {masked_to}: {amount_fmt}", client_ip, "success")
+    notify_user_tg(
+        uid,
+        "💸 YAGONA BANK — O'TKAZMA KVITANSIYASI",
+        f"Kartadan: {c['bank']}\nQabul qiluvchi: {masked_to}\nSumma: {amount_fmt}",
+    )
 
-def create_otp_response(reason: str, payload: dict, client_ip: str, s: sqlite3.Row):
-    global pending_otp
+
+def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str, account: str, amount: int, client_ip: str):
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    safe_prov = sanitize_text(provider, 50)
+    safe_acc = sanitize_text(account, 40)
+    amount_fmt = format_balance(amount)
+
+    with get_db() as conn:
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        if c["frozen"]:
+            raise HTTPException(status_code=400, detail="Muzlatilgan kartadan to'lov qilib bo'lmaydi")
+        if amount > c["balance"]:
+            raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
+
+        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (amount, from_card_id))
+        conn.execute(
+            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+               VALUES (?, 'out', ?, ?, ?, ?, ?)""",
+            (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc})", c["bank"], amount, now_str),
+        )
+
+    log_audit(uid, "To'lov bajarildi", f"{safe_prov} [{safe_acc}]: {amount_fmt}", client_ip, "success")
+    notify_user_tg(
+        uid,
+        "🧾 YAGONA BANK — TO'LOV KVITANSIYASI",
+        f"Xizmat: {safe_prov}\nHisob raqam: {safe_acc}\nSumma: {amount_fmt}\nKartadan: {c['bank']}",
+    )
+
+
+def create_user_otp(uid: int, reason: str, payload: dict, client_ip: str, u: sqlite3.Row):
     code = str(secrets.randbelow(9000) + 1000)
-    pending_otp = {
+    pending_otps[uid] = {
         "code": code,
         "expires": time.time() + 180,
         "attempts": 0,
@@ -543,32 +846,32 @@ def create_otp_response(reason: str, payload: dict, client_ip: str, s: sqlite3.R
         f"🔐 YAGONA BANK — TASDIQLASH KODI (2FA)\n\n"
         f"Amal: {reason}\n"
         f"Tasdiqlash kodi: {code}\n\n"
-        f"⚠️ Agar bu amalni yaqiningiz bajarmayotgan bo'lsa yoki firibgarlar qo'ng'iroq qilayotgan bo'lsa, kodni HECH KIMGA BERMANG!"
+        f"⚠️ Agar bu amalni yaqiningiz bajarmayotgan bo'lsa, kodni HECH KIMGA BERMANG!"
     )
-    tg_ok, tg_err = send_telegram_message(s["tg_bot_token"], s["tg_chat_id"], tg_msg)
+    tg_ok, tg_err = send_telegram_message(u["tg_bot_token"], u["tg_chat_id"], tg_msg)
 
     if tg_ok:
-        log_audit("Telegram 2FA yuborildi", f"{reason} -> Chat ID: {s['tg_chat_id']}", client_ip, "warning")
+        log_audit(uid, "Telegram 2FA yuborildi", f"{reason} -> Chat ID: {u['tg_chat_id']}", client_ip, "warning")
         return {
             "require_otp": True,
             "tg_sent": True,
-            "reason": f"{reason}. Tasdiqlash kodi {s['guardian_name']} ning Telegramiga yuborildi!",
+            "reason": f"{reason}. Tasdiqlash kodi {u['guardian_name']} ning Telegramiga yuborildi!",
             "sms_preview": None,
         }
 
-    log_audit("2FA kodi yaratildi (Simulyatsiya)", f"{reason} ({tg_err})", client_ip, "warning")
+    log_audit(uid, "2FA kodi yaratildi (Sinov)", f"{reason} ({tg_err})", client_ip, "warning")
     return {
         "require_otp": True,
         "tg_sent": False,
-        "reason": f"{reason}. Telegram ulanmagan ({tg_err}) — sinov kodi ekranga chiqarildi.",
+        "reason": f"{reason}. Telegram ulanmagan — sinov kodi ekranga chiqarildi.",
         "sms_preview": f"{reason}. Tasdiqlash kodi: {code}",
     }
 
 
 @app.post("/api/transfer/initiate")
 def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
 
     clean_to = "".join(ch for ch in data.to_card if ch.isdigit())
     if len(clean_to) != 16:
@@ -577,20 +880,19 @@ def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str
         raise HTTPException(status_code=400, detail="Minimal o'tkazma summasi: 1 000 so'm")
 
     with get_db() as conn:
-        c = conn.execute("SELECT * FROM cards WHERE id = ?", (data.from_card_id,)).fetchone()
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.from_card_id, uid)).fetchone()
         if not c:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Bu karta muzlatilgan! Avval kartani faollashtiring.")
-        cur_bal = parse_balance(c["balance"])
-        if data.amount > cur_bal:
-            raise HTTPException(status_code=400, detail=f"Mablag' yetarli emas (Balans: {c['balance']})")
-        s = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
+        if data.amount > c["balance"]:
+            raise HTTPException(status_code=400, detail=f"Mablag' yetarli emas (Balans: {format_balance(c['balance'])})")
+        u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
-    masked_to = f"{clean_to[:4]} **** **** {clean_to[-4:]}"
+    masked_to = format_card_mask(clean_to)
     amount_fmt = format_balance(data.amount)
 
-    if s["guardian_enabled"] and data.amount > s["transfer_limit"]:
+    if u["guardian_enabled"] and data.amount > u["transfer_limit"]:
         reason = f"Katta summa o'tkazmasi ({amount_fmt} -> {masked_to})"
         payload = {
             "action": "transfer",
@@ -598,67 +900,145 @@ def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str
             "to_card": clean_to,
             "amount": data.amount,
         }
-        return create_otp_response(reason, payload, client_ip, s)
+        return create_user_otp(uid, reason, payload, client_ip, u)
 
-    execute_transfer_db(data.from_card_id, clean_to, data.amount, client_ip)
+    execute_transfer_db(uid, data.from_card_id, clean_to, data.amount, client_ip)
+    return {"require_otp": False}
+
+
+@app.post("/api/pay")
+def initiate_payment(data: PayReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+
+    if not data.account.strip():
+        raise HTTPException(status_code=400, detail="Telefon raqami yoki hisob raqamini kiriting")
+    if data.amount < 1000:
+        raise HTTPException(status_code=400, detail="Minimal to'lov summasi: 1 000 so'm")
+
+    with get_db() as conn:
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.from_card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        if c["frozen"]:
+            raise HTTPException(status_code=400, detail="Bu karta muzlatilgan!")
+        if data.amount > c["balance"]:
+            raise HTTPException(status_code=400, detail=f"Mablag' yetarli emas (Balans: {format_balance(c['balance'])})")
+        u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+
+    if u["guardian_enabled"] and data.amount > u["transfer_limit"]:
+        reason = f"Katta to'lov: {sanitize_text(data.provider, 40)} ({format_balance(data.amount)})"
+        payload = {
+            "action": "pay",
+            "from_card_id": data.from_card_id,
+            "category": data.category,
+            "provider": data.provider,
+            "account": data.account,
+            "amount": data.amount,
+        }
+        return create_user_otp(uid, reason, payload, client_ip, u)
+
+    execute_payment_db(uid, data.from_card_id, data.category, data.provider, data.account, data.amount, client_ip)
     return {"require_otp": False}
 
 
 @app.post("/api/otp/request")
 def request_otp(data: OtpReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
 
     with get_db() as conn:
-        s = conn.execute("SELECT * FROM settings WHERE id = 1").fetchone()
+        u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         reason = ""
         if data.action == "unfreeze":
-            c = conn.execute("SELECT bank FROM cards WHERE id = ?", (data.card_id,)).fetchone()
+            c = conn.execute("SELECT bank FROM user_cards WHERE id = ? AND user_id = ?", (data.card_id, uid)).fetchone()
+            if not c:
+                raise HTTPException(status_code=404, detail="Karta topilmadi")
             reason = f"{c['bank']} kartasini blokdan chiqarish"
         elif data.action == "order_card":
             reason = f"{sanitize_text(data.bank or '', 60)} uchun yangi karta buyurtmasi"
 
-    if not s["guardian_enabled"]:
-        execute_sensitive_action(data.model_dump(), client_ip)
+    if not u["guardian_enabled"]:
+        execute_sensitive_action(uid, data.model_dump(), client_ip)
         return {"require_otp": False}
 
-    return create_otp_response(reason, data.model_dump(), client_ip, s)
+    return create_user_otp(uid, reason, data.model_dump(), client_ip, u)
+
+
+def execute_sensitive_action(uid: int, action_data: dict, client_ip: str):
+    act = action_data["action"]
+    if act == "unfreeze":
+        with get_db() as conn:
+            c = conn.execute("SELECT bank FROM user_cards WHERE id = ? AND user_id = ?", (action_data["card_id"], uid)).fetchone()
+            conn.execute("UPDATE user_cards SET frozen = 0 WHERE id = ? AND user_id = ?", (action_data["card_id"], uid))
+        log_audit(uid, "Karta faollashtirildi", f"{c['bank'] if c else ''} kartasi blokdan chiqarildi", client_ip, "success")
+    elif act == "order_card":
+        now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+        safe_bank = sanitize_text(action_data["bank"], 60)
+        safe_addr = sanitize_text(action_data["address"], 140)
+        with get_db() as conn:
+            conn.execute(
+                "INSERT INTO user_orders (user_id, bank, address, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                (uid, safe_bank, safe_addr, "Kuryerga topshirildi", now_str),
+            )
+        log_audit(uid, "Yangi karta buyurtmasi", f"{safe_bank} ({safe_addr})", client_ip, "info")
+    elif act == "transfer":
+        execute_transfer_db(
+            uid,
+            action_data["from_card_id"],
+            action_data["to_card"],
+            action_data["amount"],
+            client_ip,
+        )
+    elif act == "pay":
+        execute_payment_db(
+            uid,
+            action_data["from_card_id"],
+            action_data["category"],
+            action_data["provider"],
+            action_data["account"],
+            action_data["amount"],
+            client_ip,
+        )
 
 
 @app.post("/api/otp/verify")
 def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = Header(None)):
-    global pending_otp
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
 
-    if not pending_otp or time.time() > pending_otp["expires"]:
-        pending_otp = None
+    otp_rec = pending_otps.get(uid)
+    if not otp_rec or time.time() > otp_rec["expires"]:
+        pending_otps.pop(uid, None)
         raise HTTPException(status_code=400, detail="Kod muddati tugagan")
 
-    if data.code.strip() != pending_otp["code"]:
-        pending_otp["attempts"] += 1
-        rem = 3 - pending_otp["attempts"]
+    if data.code.strip() != otp_rec["code"]:
+        otp_rec["attempts"] += 1
+        rem = 3 - otp_rec["attempts"]
         if rem <= 0:
-            pending_otp = None
-            log_audit("2FA kodi bloklandi (Brute-force)", "3 marta xato 2FA kod kiritildi", client_ip, "danger")
-            notify_guardian_alert(
+            pending_otps.pop(uid, None)
+            log_audit(uid, "2FA kodi bloklandi", "3 marta xato 2FA kod kiritildi", client_ip, "danger")
+            notify_user_tg(
+                uid,
                 "⚠️ YAGONA BANK — XAVFSIZLIK OGOHLANTIRISHI!",
                 "Kimdir 2FA tasdiqlash kodini 3 marta noto'g'ri kiritdi va amal bloklandi!",
             )
             raise HTTPException(status_code=400, detail="3 marta xato kod kiritildi! Amal bekor qilindi.")
 
-        log_audit("Xato 2FA kodi", f"Vasiy tasdiqlash kodi noto'g'ri ({pending_otp['attempts']}/3)", client_ip, "warning")
+        log_audit(uid, "Xato 2FA kodi", f"Tasdiqlash kodi noto'g'ri ({otp_rec['attempts']}/3)", client_ip, "warning")
         raise HTTPException(status_code=400, detail=f"Tasdiqlash kodi noto'g'ri! Qolgan urinish: {rem}")
 
-    execute_sensitive_action(pending_otp["payload"], client_ip)
-    pending_otp = None
+    execute_sensitive_action(uid, otp_rec["payload"], client_ip)
+    pending_otps.pop(uid, None)
     return {"ok": True}
 
 
+# --- Sozlamalar va Telegram Mini App ---
+
 @app.post("/api/telegram/detect-chat")
 def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    token = resolve_bot_token(data.bot_token)
+    uid = get_current_user_id(x_token, request)
+    token = resolve_bot_token(uid, data.bot_token)
     if not token:
         raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
 
@@ -669,15 +1049,11 @@ def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail="Bot Token noto'g'ri")
 
-        updates = res.get("result", [])
-        for item in reversed(updates):
+        for item in reversed(res.get("result", [])):
             msg = item.get("message") or item.get("edited_message")
             if msg and "chat" in msg:
                 chat = msg["chat"]
-                return {
-                    "chat_id": str(chat["id"]),
-                    "name": chat.get("first_name", "Vasiy"),
-                }
+                return {"chat_id": str(chat["id"]), "name": chat.get("first_name", "Vasiy")}
 
         raise HTTPException(
             status_code=404,
@@ -691,12 +1067,12 @@ def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[
 
 @app.post("/api/telegram/test")
 def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    token = resolve_bot_token(data.bot_token)
+    uid = get_current_user_id(x_token, request)
+    token = resolve_bot_token(uid, data.bot_token)
     ok, err = send_telegram_message(
         token,
         data.chat_id,
-        "✅ Yagona Bank: Vasiy Telegram nazorati muvaffaqiyatli ulandi!",
+        "✅ Yagona Bank: Telegram bildirishnomalari va 2FA nazorati muvaffaqiyatli ulandi!",
     )
     if not ok:
         raise HTTPException(status_code=400, detail=err)
@@ -705,10 +1081,9 @@ def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optiona
 
 @app.post("/api/telegram/setup-miniapp")
 def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
-
-    token = resolve_bot_token(data.bot_token)
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+    token = resolve_bot_token(uid, data.bot_token)
     if not token:
         raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
 
@@ -740,7 +1115,7 @@ def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[
             "sendMessage",
             {
                 "chat_id": cid,
-                "text": "📲 Yagona Bank Mini App tayyor! Quyidagi tugmani bosib ilovani to'g'ridan-to'g'ri Telegram ichida oching:",
+                "text": "📲 Yagona Bank mobil ilovasi tayyor! Quyidagi tugmani bosib ilovani to'g'ridan-to'g'ri Telegram ichida oching:",
                 "reply_markup": {
                     "inline_keyboard": [
                         [{"text": "🏦 Yagona Bankni ochish", "web_app": {"url": app_url}}]
@@ -749,148 +1124,138 @@ def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[
             },
         )
 
-    log_audit("Telegram Mini App ulandi", f"URL: {app_url}", client_ip, "success")
+    log_audit(uid, "Telegram Mini App ulandi", f"URL: {app_url}", client_ip, "success")
     return {"ok": True, "url": app_url}
 
 
 @app.post("/api/settings")
 def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
     pin_changed = False
 
     if data.transfer_limit < 0:
         raise HTTPException(status_code=400, detail="Limit manfiy bo'lishi mumkin emas")
 
-    safe_name = sanitize_text(data.guardian_name, 60)
-    safe_phone = sanitize_text(data.guardian_phone, 30)
+    safe_full = sanitize_text(data.full_name, 70)
+    safe_gname = sanitize_text(data.guardian_name, 60)
+    safe_gphone = sanitize_text(data.guardian_phone, 30)
 
     with get_db() as conn:
-        existing = conn.execute("SELECT tg_bot_token FROM settings WHERE id = 1").fetchone()
+        existing = conn.execute("SELECT tg_bot_token, pin_salt FROM users WHERE id = ?", (uid,)).fetchone()
         incoming_token = data.tg_bot_token.strip()
         final_token = existing["tg_bot_token"] if "..." in incoming_token else incoming_token
 
         conn.execute(
-            """UPDATE settings
-               SET guardian_name = ?, guardian_phone = ?, guardian_enabled = ?,
+            """UPDATE users
+               SET full_name = ?, guardian_name = ?, guardian_phone = ?, guardian_enabled = ?,
                    tg_bot_token = ?, tg_chat_id = ?, transfer_limit = ?
-               WHERE id = 1""",
+               WHERE id = ?""",
             (
-                safe_name,
-                safe_phone,
+                safe_full or "Mijoz",
+                safe_gname,
+                safe_gphone,
                 1 if data.guardian_enabled else 0,
                 final_token,
                 data.tg_chat_id.strip(),
                 data.transfer_limit,
+                uid,
             ),
         )
         if data.new_pin:
             if len(data.new_pin) != 4 or not data.new_pin.isdigit():
                 raise HTTPException(status_code=400, detail="PIN aniq 4 raqam bo'lishi kerak")
             if data.new_pin in WEAK_PINS:
-                raise HTTPException(status_code=400, detail="Juda oddiy PIN (masalan, 1111 yoki 1234) mumkin emas!")
-            conn.execute("UPDATE settings SET pin_hash = ? WHERE id = 1", (hash_pin(data.new_pin),))
+                raise HTTPException(status_code=400, detail="Juda oddiy PIN (1111, 1234) mumkin emas!")
+            conn.execute(
+                "UPDATE users SET pin_hash = ? WHERE id = ?",
+                (hash_pin(data.new_pin, existing["pin_salt"]), uid),
+            )
             pin_changed = True
 
     if pin_changed:
-        log_audit("PIN-kod o'zgartirildi", "Foydalanuvchi kirish PIN-kodini yangiladi", client_ip, "warning")
-    log_audit("Sozlamalar yangilandi", f"Vasiy: {safe_name}, Limit: {format_balance(data.transfer_limit)}", client_ip, "info")
+        log_audit(uid, "PIN-kod yangilandi", "Shaxsiy kirish PIN-kodi o'zgartirildi", client_ip, "warning")
+    log_audit(uid, "Profil saqlandi", f"Limit: {format_balance(data.transfer_limit)}", client_ip, "info")
     return {"ok": True}
 
 
+# --- Ovozli AI-Bankir, Audit va QR-kodli PDF ---
+
 @app.post("/api/voice-command")
 def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
     text = data.text.lower().strip()
 
-    if any(w in text for w in ["balans", "pensiya", "qancha", "hisob", "mablag"]):
+    if any(w in text for w in ["balans", "pensiya", "qancha", "hisob", "mablag", "pulim"]):
         with get_db() as conn:
-            cards = conn.execute("SELECT bank, balance, frozen FROM cards").fetchall()
+            cards = conn.execute("SELECT bank, balance, frozen FROM user_cards WHERE user_id = ?", (uid,)).fetchall()
+        if not cards:
+            return {"action": "speak", "reply": "Sizda hali ulangan bank kartalari yo'q."}
         details = [
-            f"{c['bank']}: {c['balance']}" + (" (muzlatilgan)" if c["frozen"] else "")
+            f"{c['bank']}: {format_balance(c['balance'])}" + (" (muzlatilgan)" if c["frozen"] else "")
             for c in cards
         ]
-        reply = "Hisobingiz holati: " + ". ".join(details) + "."
-        return {"action": "speak", "reply": reply}
+        return {"action": "speak", "reply": "Hisobingiz holati: " + ". ".join(details) + "."}
 
-    if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod", "pul o"]):
-        return {
-            "action": "open_transfer",
-            "reply": "Pul o'tkazish oynasi ochildi. Qabul qiluvchi kartasi va summani kiriting.",
-        }
+    if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod"]):
+        return {"action": "tab_transfer", "reply": "O'tkazmalar bo'limi ochildi."}
 
-    if any(w in text for w in ["muzlat", "blok", "yo'qol", "yoqol", "yop", "o'chir", "ochir"]):
+    if any(w in text for w in ["to'lov", "tolov", "svet", "elektr", "gaz", "suv", "paynet", "telefon"]):
+        return {"action": "tab_payments", "reply": "To'lovlar bo'limi ochildi."}
+
+    if any(w in text for w in ["muzlat", "blok", "yo'qol", "yoqol", "yop"]):
         with get_db() as conn:
-            cards = [dict(r) for r in conn.execute("SELECT * FROM cards").fetchall()]
-            target = None
-
-            if "kapital" in text:
-                target = next((c for c in cards if "kapital" in c["bank"].lower()), None)
-            elif "xalq" in text or "pensiya" in text:
-                target = next((c for c in cards if "xalq" in c["bank"].lower()), None)
-
-            if not target:
-                target = next((c for c in cards if not c["frozen"]), None)
-
+            cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ?", (uid,)).fetchall()]
+            target = next((c for c in cards if not c["frozen"]), None)
             if not target:
                 return {"action": "speak", "reply": "Barcha kartalaringiz allaqachon muzlatilgan."}
+            conn.execute("UPDATE user_cards SET frozen = 1 WHERE id = ?", (target["id"],))
 
-            if target["frozen"]:
-                return {"action": "speak", "reply": f"{target['bank']} kartasi allaqachon muzlatilgan."}
+        log_audit(uid, "Ovozli AI: SOS muzlatish", f"{target['bank']} ovozli buyruq orqali bloklandi", client_ip, "danger")
+        notify_user_tg(uid, "🚨 YAGONA BANK — SOS OGOHLANTIRISH!", f"Karta ovozli buyruq orqali muzlatildi: {target['bank']}")
+        return {"action": "refresh", "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!"}
 
-            conn.execute("UPDATE cards SET frozen = 1 WHERE id = ?", (target["id"],))
-
-        log_audit("Ovozli AI: SOS muzlatish", f"{target['bank']} ovozli buyruq orqali bloklandi", client_ip, "danger")
-        notify_guardian_alert(
-            "🚨 YAGONA BANK — SOS OGOHLANTIRISH!",
-            f"Karta zudlik bilan muzlatildi: {target['bank']}\nUsul: Ovozli AI buyrug'i orqali",
-        )
-        return {
-            "action": "refresh",
-            "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!",
-        }
-
-    if any(w in text for w in ["yangi karta", "buyurtma", "karta och", "zakaz"]):
-        return {
-            "action": "open_order",
-            "reply": "Yangi karta buyurtma qilish oynasi ochildi. Bank va manzilni kiriting.",
-        }
-
-    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "rekvizit"]):
-        return {
-            "action": "open_cert",
-            "reply": "Elektron ma'lumotnoma oynasi ochildi.",
-        }
+    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "qr"]):
+        return {"action": "tab_qr", "reply": "QR va Elektron ma'lumotnomalar bo'limi ochildi."}
 
     if any(w in text for w in ["oson", "katta"]):
-        return {
-            "action": "easy_mode",
-            "reply": "Keksalar uchun Oson rejim yoqildi.",
-        }
+        return {"action": "easy_mode", "reply": "Keksalar uchun Oson rejim yoqildi."}
 
     return {
         "action": "speak",
-        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', 'Pul o'tkazish' yoki 'Kartamni muzlat' deb ayting.",
+        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', 'Pul o'tkazish', 'To'lovlar' yoki 'Kartamni muzlat' deb ayting.",
     }
+
+
+@app.get("/api/audit-logs")
+def get_audit_logs(request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        logs = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM user_audit_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30", (uid,)).fetchall()
+        ]
+    return {"logs": logs}
 
 
 @app.post("/api/certificates/generate")
 def generate_certificate(data: CertReq, request: Request, x_token: Optional[str] = Header(None)):
-    verify_session(x_token, request)
-    client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown").split(",")[0].strip()
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
 
     try:
         cert_id = f"UZ-2026-{secrets.randbelow(9000) + 1000}"
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        holder_raw = data.holder_name.strip() or "Mijoz"
-        doc_raw = data.doc_type.strip()
 
         with get_db() as conn:
-            cards = [dict(r) for r in conn.execute("SELECT * FROM cards").fetchall()]
+            u = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
+            cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ?", (uid,)).fetchall()]
+            holder_raw = data.holder_name.strip() or u["full_name"]
+            doc_raw = data.doc_type.strip()
             conn.execute(
-                "INSERT INTO certificates (cert_id, doc_type, holder_name, created_at) VALUES (?, ?, ?, ?)",
-                (cert_id, sanitize_text(doc_raw, 100), sanitize_text(holder_raw, 80), now_str),
+                "INSERT INTO user_certificates (cert_id, user_id, doc_type, holder_name, created_at) VALUES (?, ?, ?, ?, ?)",
+                (cert_id, uid, sanitize_text(doc_raw, 100), sanitize_text(holder_raw, 80), now_str),
             )
 
         holder = clean_latin(holder_raw)
@@ -953,7 +1318,7 @@ def generate_certificate(data: CertReq, request: Request, x_token: Optional[str]
         pdf.set_font("Helvetica", "", 10)
         for c in cards:
             status_str = "Muzlatilgan" if c["frozen"] else "Faol"
-            line = clean_latin(f"- {c['bank']} ({c['type']}): {c['number']} | Holati: {status_str}")
+            line = clean_latin(f"- {c['bank']} ({c['card_type']}): {c['card_masked']} | Holati: {status_str}")
             pdf.set_xy(18, y_pos)
             pdf.cell(0, 7, line)
             y_pos += 7
@@ -970,7 +1335,7 @@ def generate_certificate(data: CertReq, request: Request, x_token: Optional[str]
         pdf.set_xy(20, y_pos + 12)
         pdf.cell(0, 6, clean_latin(f"Tekshirish manzili: {verify_url}"))
 
-        log_audit("PDF ma'lumotnoma yaratildi", f"{cert_id} ({holder})", client_ip, "info")
+        log_audit(uid, "PDF ma'lumotnoma yaratildi", f"{cert_id} ({holder})", client_ip, "info")
 
         pdf_bytes = bytes(pdf.output())
         return Response(
@@ -989,9 +1354,7 @@ def generate_certificate(data: CertReq, request: Request, x_token: Optional[str]
 def verify_certificate_page(cert_id: str):
     safe_id = sanitize_text(cert_id, 32)
     with get_db() as conn:
-        cert = conn.execute(
-            "SELECT * FROM certificates WHERE cert_id = ?", (safe_id,)
-        ).fetchone()
+        cert = conn.execute("SELECT * FROM user_certificates WHERE cert_id = ?", (safe_id,)).fetchone()
 
     if not cert:
         return """

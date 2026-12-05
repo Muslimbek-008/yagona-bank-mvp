@@ -3,34 +3,38 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Yagona Bank — Telegram Mini App</title>
+  <meta name="theme-color" content="#1a73e8" />
+  <title>Yagona Bank — Raqamli Bank</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
-      --bg: #f4f6f9;
-      --card-bg: #ffffff;
-      --text: #1a1f36;
-      --muted: #5a6478;
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #64748b;
       --primary: #1a73e8;
-      --danger: #d93025;
-      --success: #188038;
+      --danger: #dc2626;
+      --success: #16a34a;
       --voice: #6d28d9;
       --tg: #0088cc;
-      --radius: 16px;
-      --font-base: 16px;
+      --border: #e2e8f0;
+      --radius: 18px;
+      --font-base: 15px;
     }
 
     body.easy-mode {
       --bg: #ffffff;
       --text: #000000;
-      --muted: #222222;
+      --muted: #1e293b;
       --primary: #0047ab;
-      --danger: #c00000;
-      --voice: #4c1d95;
-      --font-base: 21px;
+      --danger: #b91c1c;
+      --border: #000000;
+      --font-base: 20px;
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
 
     body {
       background: var(--bg);
@@ -39,250 +43,357 @@
       display: flex;
       justify-content: center;
       min-height: 100vh;
-      padding: 16px;
     }
 
-    .app {
+    .app-shell {
       width: 100%;
-      max-width: 440px;
+      max-width: 460px;
+      background: var(--bg);
+      min-height: 100vh;
+      padding: 14px 14px 86px 14px;
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
 
+    /* Toast bildirishnoma */
     .sms-toast {
       position: fixed;
-      top: -140px;
+      top: -150px;
       left: 50%;
       transform: translateX(-50%);
       width: 92%;
       max-width: 420px;
-      background: #1e293b;
+      background: #0f172a;
       color: #fff;
       padding: 14px 16px;
       border-radius: 14px;
-      box-shadow: 0 10px 25px rgba(0,0,0,0.25);
-      z-index: 2000;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.3);
+      z-index: 3000;
       transition: top 0.35s ease;
       font-size: 14px;
       line-height: 1.4;
     }
-    .sms-toast.show { top: 16px; }
+    .sms-toast.show { top: 14px; }
     .sms-toast strong { color: #38bdf8; display: block; margin-bottom: 4px; }
 
-    .lock-screen {
+    /* Auth (Kirish / Ro'yxatdan o'tish) ekrani */
+    .auth-screen {
       position: fixed;
       inset: 0;
-      background: var(--bg);
-      z-index: 1000;
+      background: linear-gradient(160deg, #eff6ff 0%, #f8fafc 100%);
+      z-index: 2000;
       display: flex;
       justify-content: center;
       align-items: center;
       padding: 16px;
+      overflow-y: auto;
     }
-    .lock-screen.hidden { display: none; }
+    .auth-screen.hidden { display: none; }
 
-    .lock-box {
+    .auth-card {
       width: 100%;
-      max-width: 360px;
-      background: var(--card-bg);
-      padding: 24px;
+      max-width: 390px;
+      background: #ffffff;
+      padding: 24px 20px;
       border-radius: 24px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.08);
-      text-align: center;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
 
-    .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 8px 0; }
-    .dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--primary); transition: 0.15s; }
-    .dot.filled { background: var(--primary); }
-
-    .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-    .key-btn {
-      padding: 16px;
-      font-size: 1.3em;
-      font-weight: 700;
-      border: none;
-      border-radius: 14px;
-      background: #f1f5f9;
-      color: #0f172a;
-      cursor: pointer;
-    }
-    .key-btn:active { background: #cbd5e1; }
-
-    header {
+    .auth-logo {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      background: var(--card-bg);
-      padding: 14px 16px;
-      border-radius: var(--radius);
-      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+      gap: 10px;
     }
-
-    .header-btns { display: flex; gap: 8px; }
-    .mode-btn, .lock-btn {
-      background: var(--primary);
-      color: #ffffff !important;
-      -webkit-text-fill-color: #ffffff;
-      border: none;
-      padding: 9px 12px;
-      border-radius: 10px;
-      font-size: 0.85em;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .lock-btn { background: #475569; }
-
-    .voice-hero-btn {
-      background: linear-gradient(135deg, #6d28d9, #4f46e5);
-      color: #ffffff !important;
-      -webkit-text-fill-color: #ffffff;
-      border: none;
-      padding: 16px;
-      border-radius: var(--radius);
-      font-size: 1.05em;
-      font-weight: 700;
-      cursor: pointer;
+    .logo-badge {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #1a73e8, #0f172a);
+      color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 10px;
-      box-shadow: 0 4px 14px rgba(109, 40, 217, 0.3);
+      font-size: 22px;
+      font-weight: 800;
     }
 
-    body.easy-mode header,
-    body.easy-mode .bank-card,
-    body.easy-mode .guardian-card,
-    body.easy-mode .action-btn,
-    body.easy-mode .order-item,
-    body.easy-mode .voice-hero-btn {
-      border: 2px solid #000;
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: #f1f5f9;
+      padding: 4px;
+      border-radius: 12px;
     }
-
-    .guardian-card {
-      background: #eef6ff;
-      padding: 14px 16px;
-      border-radius: var(--radius);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-    }
-    .guardian-info { font-size: 0.85em; }
-    .guardian-info strong { display: block; color: var(--primary); font-size: 1.05em; }
-
-    .section-title { font-size: 1.05em; font-weight: 700; margin-top: 2px; }
-
-    .bank-card {
-      background: var(--card-bg);
-      padding: 16px;
-      border-radius: var(--radius);
-      box-shadow: 0 2px 10px rgba(0,0,0,0.06);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .bank-card.frozen { background: #ffeaea; }
-
-    .card-top { display: flex; justify-content: space-between; align-items: center; }
-    .badge {
-      padding: 4px 10px;
-      border-radius: 20px;
-      font-size: 0.75em;
+    .auth-tab {
+      border: none;
+      background: transparent;
+      padding: 10px;
+      border-radius: 9px;
       font-weight: 700;
-      background: #e6f4ea;
-      color: var(--success);
+      font-size: 0.9em;
+      color: var(--muted);
+      cursor: pointer;
     }
-    .bank-card.frozen .badge { background: #fce8e6; color: var(--danger); }
+    .auth-tab.active {
+      background: #ffffff;
+      color: var(--primary);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+    }
 
-    .balance { font-size: 1.45em; font-weight: 800; }
-    .card-num { color: var(--muted); font-size: 0.88em; letter-spacing: 1px; }
+    input, select {
+      width: 100%;
+      padding: 13px 14px;
+      font-size: 0.95em;
+      border: 1.5px solid #cbd5e1;
+      border-radius: 12px;
+      background: #fff;
+      color: #0f172a;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--primary); }
 
     .btn {
       width: 100%;
-      padding: 13px;
+      padding: 13px 16px;
       border: none;
-      border-radius: 12px;
+      border-radius: 13px;
       font-size: 0.95em;
       font-weight: 700;
       cursor: pointer;
+      transition: transform 0.1s;
     }
-    .btn-danger { background: var(--danger); color: #ffffff !important; }
-    .btn-success { background: var(--success); color: #ffffff !important; }
-    .btn-primary { background: var(--primary); color: #ffffff !important; }
-    .btn-voice { background: var(--voice); color: #ffffff !important; }
-    .btn-tg { background: var(--tg); color: #ffffff !important; }
-    .btn-sm { padding: 9px 12px; width: auto; font-size: 0.82em; }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--primary); color: #fff !important; }
+    .btn-danger { background: var(--danger); color: #fff !important; }
+    .btn-success { background: var(--success); color: #fff !important; }
+    .btn-voice { background: linear-gradient(135deg, #6d28d9, #4f46e5); color: #fff !important; }
+    .btn-tg { background: var(--tg); color: #fff !important; }
+    .btn-outline { background: #eff6ff; color: var(--primary); border: 1.5px solid #bfdbfe; }
+    .btn-sm { padding: 8px 12px; width: auto; font-size: 0.82em; border-radius: 10px; }
 
-    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    body.easy-mode .actions { grid-template-columns: 1fr; }
+    .error-text { color: var(--danger); font-size: 0.84em; font-weight: 600; min-height: 18px; }
 
-    .action-btn {
-      background: var(--card-bg);
-      color: var(--text);
-      padding: 16px 12px;
-      border-radius: var(--radius);
-      border: none;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-      font-size: 0.9em;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    .action-btn.primary-action {
-      background: #e8f0fe;
-      color: #174ea6;
-      grid-column: span 2;
-    }
-    body.easy-mode .action-btn.primary-action { grid-column: span 1; }
-
-    .order-item {
-      background: var(--card-bg);
-      padding: 12px 14px;
-      border-radius: 12px;
-      font-size: 0.85em;
-      box-shadow: 0 1px 5px rgba(0,0,0,0.05);
+    /* Top Header */
+    .topbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
+      background: var(--surface);
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+    }
+    .user-chip { display: flex; align-items: center; gap: 10px; }
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: #dbeafe;
+      color: #1d4ed8;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 0.95em;
     }
 
+    /* Balance Banner */
+    .balance-hero {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #ffffff;
+      padding: 18px;
+      border-radius: 20px;
+      box-shadow: 0 8px 20px rgba(30, 58, 138, 0.2);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .balance-amount { font-size: 1.75em; font-weight: 800; letter-spacing: -0.5px; }
+    .quick-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .quick-item {
+      background: rgba(255,255,255,0.12);
+      border: none;
+      color: #fff;
+      padding: 10px 4px;
+      border-radius: 12px;
+      font-size: 0.76em;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+    .quick-item span.ico { font-size: 1.35em; }
+
+    /* Visual Bank Cards */
+    .cards-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .section-title { font-size: 1.02em; font-weight: 800; }
+
+    .bank-card {
+      padding: 16px;
+      border-radius: 18px;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 6px 16px rgba(0,0,0,0.1);
+      position: relative;
+    }
+    .theme-blue { background: linear-gradient(135deg, #1d4ed8, #3b82f6); }
+    .theme-emerald { background: linear-gradient(135deg, #047857, #10b981); }
+    .theme-indigo { background: linear-gradient(135deg, #4338ca, #6366f1); }
+    .theme-amber { background: linear-gradient(135deg, #b45309, #f59e0b); }
+    .theme-dark { background: linear-gradient(135deg, #1e293b, #334155); }
+    .bank-card.frozen { background: linear-gradient(135deg, #991b1b, #dc2626) !important; }
+
+    .card-row { display: flex; justify-content: space-between; align-items: center; }
+    .card-bal { font-size: 1.38em; font-weight: 800; }
+    .card-digits { font-family: monospace; font-size: 0.95em; letter-spacing: 1.5px; opacity: 0.92; }
+    .card-actions { display: flex; gap: 8px; margin-top: 2px; }
+    .card-mini-btn {
+      flex: 1;
+      padding: 8px;
+      border-radius: 10px;
+      border: none;
+      background: rgba(255,255,255,0.2);
+      color: #fff;
+      font-weight: 700;
+      font-size: 0.8em;
+      cursor: pointer;
+    }
+    .card-mini-btn.danger { background: rgba(0,0,0,0.3); }
+
+    /* Box & Lists */
+    .panel {
+      background: var(--surface);
+      padding: 16px;
+      border-radius: var(--radius);
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tx-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+      font-size: 0.88em;
+    }
+    .tx-item:last-child { border-bottom: none; padding-bottom: 0; }
+
+    /* Service Categories */
+    .service-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .service-tile {
+      background: #f8fafc;
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 12px;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .service-tile.active {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+    .service-tile strong { font-size: 0.9em; }
+    .service-tile span { font-size: 0.76em; color: var(--muted); }
+
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      background: #e2e8f0;
+      color: #0f172a;
+      border: none;
+      padding: 6px 11px;
+      border-radius: 20px;
+      font-size: 0.8em;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    /* Bottom Navigation */
+    .bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      padding: 6px 4px 10px 4px;
+      z-index: 1000;
+    }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 0.72em;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 4px 0;
+    }
+    .nav-btn span.nav-ico { font-size: 1.45em; }
+    .nav-btn.active { color: var(--primary); }
+
+    .tab-view { display: none; flex-direction: column; gap: 14px; }
+    .tab-view.active { display: flex; }
+
+    /* Modals */
     .modal-backdrop {
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(0,0,0,0.6);
+      background: rgba(15, 23, 42, 0.65);
       justify-content: center;
       align-items: center;
       padding: 16px;
-      z-index: 1500;
+      z-index: 2500;
     }
     .modal-backdrop.open { display: flex; }
-
     .modal {
-      background: #fff;
-      color: #111;
+      background: #ffffff;
+      color: #0f172a;
       width: 100%;
       max-width: 410px;
       max-height: 88vh;
       overflow-y: auto;
       padding: 20px;
-      border-radius: var(--radius);
+      border-radius: 20px;
       display: flex;
       flex-direction: column;
       gap: 12px;
     }
-    .modal input, .modal select {
-      width: 100%;
-      padding: 12px;
-      font-size: 0.95em;
-      border: 2px solid #cbd5e1;
-      border-radius: 10px;
-    }
-    .error-text { color: var(--danger); font-size: 0.85em; font-weight: 600; min-height: 20px; }
 
     .tg-box {
       background: #f0f9ff;
@@ -295,35 +406,6 @@
       font-size: 0.85em;
     }
 
-    .limit-notice {
-      background: #fffbeb;
-      border: 1.5px solid #fde68a;
-      color: #92400e;
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-size: 0.82em;
-      line-height: 1.35;
-    }
-
-    .voice-box {
-      background: #f5f3ff;
-      border: 2px solid #ddd6fe;
-      border-radius: 12px;
-      padding: 14px;
-      font-size: 0.9em;
-    }
-    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip {
-      background: #ede9fe;
-      color: #4c1d95;
-      border: none;
-      padding: 6px 10px;
-      border-radius: 20px;
-      font-size: 0.8em;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
     .log-item {
       padding: 10px 12px;
       border-radius: 10px;
@@ -331,10 +413,13 @@
       border-left: 4px solid #1a73e8;
       background: #f8fafc;
     }
-    .log-item.danger { border-left-color: #d93025; background: #fef2f2; }
+    .log-item.danger { border-left-color: #dc2626; background: #fef2f2; }
     .log-item.warning { border-left-color: #f59e0b; background: #fffbeb; }
-    .log-item.success { border-left-color: #188038; background: #f0fdf4; }
-    .log-meta { font-size: 0.85em; color: #64748b; margin-top: 3px; }
+    .log-item.success { border-left-color: #16a34a; background: #f0fdf4; }
+
+    body.easy-mode .panel,
+    body.easy-mode .topbar,
+    body.easy-mode .service-tile { border: 2px solid #000; }
   </style>
 </head>
 <body>
@@ -344,186 +429,277 @@
     <span id="smsText"></span>
   </div>
 
-  <!-- PIN-kod ekrani -->
-  <div class="lock-screen" id="lockScreen">
-    <div class="lock-box">
-      <div>
-        <h2>Yagona Bank</h2>
-        <p id="lockSubtitle" style="font-size: 0.85em; color: var(--muted); margin-top: 4px;">10 daqiqalik himoyalangan sessiya</p>
-      </div>
-      <div class="pin-dots" id="pinDots">
-        <div class="dot"></div><div class="dot"></div><div class="dot"></div><div class="dot"></div>
-      </div>
-      <div class="error-text" id="pinError"></div>
-      <div class="keypad">
-        <button class="key-btn" onclick="pressPin('1')">1</button>
-        <button class="key-btn" onclick="pressPin('2')">2</button>
-        <button class="key-btn" onclick="pressPin('3')">3</button>
-        <button class="key-btn" onclick="pressPin('4')">4</button>
-        <button class="key-btn" onclick="pressPin('5')">5</button>
-        <button class="key-btn" onclick="pressPin('6')">6</button>
-        <button class="key-btn" onclick="pressPin('7')">7</button>
-        <button class="key-btn" onclick="pressPin('8')">8</button>
-        <button class="key-btn" onclick="pressPin('9')">9</button>
-        <button class="key-btn" onclick="clearPin()">C</button>
-        <button class="key-btn" onclick="pressPin('0')">0</button>
-        <button class="key-btn" onclick="backspacePin()">←</button>
-      </div>
-      <div style="font-size: 0.78em; color: var(--muted);">Standart PIN: <strong>1234</strong></div>
-    </div>
-  </div>
-
-  <div class="app">
-    <header>
-      <div>
-        <strong>Yagona Bank</strong>
-        <div id="headerSubtitle" style="font-size: 0.72em; color: var(--success);">🛡️ Hardened 2FA + Anti-Fraud</div>
-      </div>
-      <div class="header-btns">
-        <button class="mode-btn" id="modeToggle" onclick="toggleMode()">Oson rejim</button>
-        <button class="lock-btn" onclick="lockApp()">Chiqish</button>
-      </div>
-    </header>
-
-    <button class="voice-hero-btn" onclick="openVoiceModal()">
-      🎙️ Ovozli yordamchi (Gapirish)
-    </button>
-
-    <div class="guardian-card">
-      <div class="guardian-info">
-        <strong>Oila nazorati: <span id="guardianStatusText">...</span></strong>
-        <span id="guardianDisplay">Yuklanmoqda...</span>
-        <div id="tgBadge" style="font-size: 0.8em; margin-top: 3px; font-weight: 600;"></div>
-      </div>
-      <button class="btn btn-primary btn-sm" onclick="openSettingsModal()">Sozlash</button>
-    </div>
-
-    <div class="section-title">Mening kartalarim</div>
-    <div id="cardsContainer"></div>
-
-    <div class="section-title">Xizmatlar va Xavfsizlik</div>
-    <div class="actions">
-      <button class="action-btn primary-action" onclick="openTransferModal()">💸 Kartadan kartaga pul o‘tkazish</button>
-      <button class="action-btn" onclick="openOrderModal()">Yangi karta buyurtma</button>
-      <button class="action-btn" onclick="openCertModal()">Elektron ma'lumotnoma</button>
-      <button class="action-btn" onclick="openAuditModal()">Xavfsizlik jurnali</button>
-      <button class="action-btn" onclick="openMobileModal()">Havola / Mini App</button>
-    </div>
-
-    <div class="section-title">So‘nggi amaliyotlar (Pensiya va o‘tkazmalar)</div>
-    <div id="txContainer" style="display: flex; flex-direction: column; gap: 8px;"></div>
-
-    <div class="section-title">Buyurtmalar tarixi</div>
-    <div id="ordersContainer" style="display: flex; flex-direction: column; gap: 8px;"></div>
-  </div>
-
-  <!-- Pul o'tkazish (Anti-Fraud P2P) modali -->
-  <div class="modal-backdrop" id="transferModal">
-    <div class="modal">
-      <h3>💸 Pul o‘tkazish (P2P)</h3>
-      <div class="limit-notice" id="transferLimitNotice">
-        Xavfsizlik limiti yuklanmoqda...
-      </div>
-      <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan:</label>
-      <select id="fromCardSelect"></select>
-
-      <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
-      <input type="text" id="toCardInput" maxlength="19" placeholder="8600 0000 0000 0000" oninput="formatCardInput(this)" />
-
-      <label style="font-size: 0.82em; font-weight: 700;">O‘tkazma summasi (so‘m):</label>
-      <input type="number" id="transferAmountInput" placeholder="Masalan: 100000" />
-
-      <div class="chip-row">
-        <button type="button" class="chip" onclick="setTransferAmount(50000)">50 000</button>
-        <button type="button" class="chip" onclick="setTransferAmount(200000)">200 000</button>
-        <button type="button" class="chip" onclick="setTransferAmount(600000)">600 000 (2FA sinov)</button>
-      </div>
-
-      <div class="error-text" id="transferError"></div>
-      <button class="btn btn-primary" onclick="submitTransfer()">O‘tkazishni tasdiqlash</button>
-      <button class="btn" onclick="closeModals()">Yopish</button>
-    </div>
-  </div>
-
-  <!-- Sozlamalar + Telegram Bot & Mini App ulash modali -->
-  <div class="modal-backdrop" id="settingsModal">
-    <div class="modal">
-      <h3>Vasiy va Telegram Mini App sozlamalari</h3>
-      <input type="text" id="guardianNameInput" placeholder="Vasiy ismi" />
-      <input type="text" id="guardianPhoneInput" placeholder="Vasiy telefoni" />
-      <label style="font-size: 0.85em; display: flex; align-items: center; gap: 8px;">
-        <input type="checkbox" id="guardianToggleInput" style="width: auto;" />
-        Muhim amallarda vasiy tasdig‘ini so‘rash
-      </label>
-
-      <label style="font-size: 0.82em; font-weight: 700;">2FA talab qilinadigan o‘tkazma limiti (so‘m):</label>
-      <input type="number" id="transferLimitInput" placeholder="500000" />
-
-      <div class="tg-box">
-        <strong style="color: #0369a1;">Telegram-bot va Mini App ulash:</strong>
-        <input type="text" id="tgTokenInput" placeholder="Bot Token (@BotFather dan)" />
-        <div style="display: flex; gap: 6px;">
-          <input type="text" id="tgChatIdInput" placeholder="Vasiy Chat ID" />
-          <button type="button" class="btn btn-tg btn-sm" onclick="detectTelegramChat()">Chat ID topish</button>
+  <!-- Kirish / Ro'yxatdan o'tish ekrani -->
+  <div class="auth-screen" id="authScreen">
+    <div class="auth-card">
+      <div class="auth-logo">
+        <div class="logo-badge">🏦</div>
+        <div>
+          <h2 style="font-size: 1.25em;">Yagona Bank</h2>
+          <div id="authSubtitle" style="font-size: 0.8em; color: var(--muted);">Haqiqiy raqamli bank platformasi</div>
         </div>
-        <button type="button" class="btn btn-sm" style="background: #e0f2fe; color: #0369a1; width: 100%;" onclick="testTelegramMsg()">
-          1. Telegramga test xabar yuborish
+      </div>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="tabLoginBtn" onclick="switchAuthMode('login')">Kirish</button>
+        <button class="auth-tab" id="tabRegBtn" onclick="switchAuthMode('register')">Ro‘yxatdan o‘tish</button>
+      </div>
+
+      <!-- Login Form -->
+      <div id="loginForm" style="display: flex; flex-direction: column; gap: 10px;">
+        <label style="font-size: 0.82em; font-weight: 700;">Telefon raqami:</label>
+        <input type="tel" id="loginPhone" value="+998 90 123-45-67" placeholder="+998 90 123-45-67" />
+        <label style="font-size: 0.82em; font-weight: 700;">4 xonali PIN-kod:</label>
+        <input type="password" id="loginPin" maxlength="4" inputmode="numeric" placeholder="••••" />
+        <div class="error-text" id="loginError"></div>
+        <button class="btn btn-primary" onclick="submitLogin()">Kirish</button>
+        <button class="btn btn-outline btn-sm" style="width: 100%;" onclick="fillDemoLogin()">
+          ⚡ Tayyor Demo akkaunt bilan kirish (1234)
         </button>
-        <button type="button" class="btn btn-tg btn-sm" style="width: 100%;" onclick="setupTelegramMiniApp()">
-          2. 📲 Telegramda Mini App tugmasini chiqarish
-        </button>
-        <div id="tgStatusMsg" style="font-size: 0.85em; color: #0f172a;"></div>
       </div>
 
-      <input type="password" id="newPinInput" maxlength="4" placeholder="Yangi PIN (1111, 1234 mumkin emas)" />
-      <button class="btn btn-primary" onclick="saveSettings()">Bazaga saqlash</button>
-      <button class="btn" onclick="closeModals()">Yopish</button>
+      <!-- Register Form -->
+      <div id="registerForm" style="display: none; flex-direction: column; gap: 10px;">
+        <label style="font-size: 0.82em; font-weight: 700;">Ism va familiyangiz (F.I.Sh.):</label>
+        <input type="text" id="regName" placeholder="Masalan: Karimov Dilshod" />
+        <label style="font-size: 0.82em; font-weight: 700;">Telefon raqamingiz:</label>
+        <input type="tel" id="regPhone" placeholder="+998 90 000-00-00" />
+        <label style="font-size: 0.82em; font-weight: 700;">Yangi 4 xonali PIN-kod o‘ylab toping:</label>
+        <input type="password" id="regPin" maxlength="4" inputmode="numeric" placeholder="Masalan: 2580 (1234 mumkin emas)" />
+        <div class="error-text" id="regError"></div>
+        <button class="btn btn-success" onclick="submitRegister()">Akkaunt ochish va kirish</button>
+      </div>
     </div>
   </div>
 
-  <!-- Xavfsizlik Audit Log modali -->
-  <div class="modal-backdrop" id="auditModal">
-    <div class="modal">
-      <h3>Xavfsizlik Audit Jurnali</h3>
-      <div id="auditList" style="display: flex; flex-direction: column; gap: 8px;">Yuklanmoqda...</div>
-      <button class="btn" onclick="closeModals()">Yopish</button>
-    </div>
-  </div>
-
-  <!-- Havola ulashish modali -->
-  <div class="modal-backdrop" id="mobileModal">
-    <div class="modal">
-      <h3>Ilova havolasi va Telegram Mini App</h3>
-      <p style="font-size: 0.86em; color: #334155;">
-        Ushbu havola brauzerda ham, Telegram bot ichidagi <strong>«🏦 Yagona Bank»</strong> menyu tugmasida ham ishlaydi:
-      </p>
-      <div id="mobileUrlBox" style="padding: 14px; background: #eef6ff; border: 2px dashed #1a73e8; border-radius: 12px; text-align: center; font-weight: 800; font-size: 0.95em; color: #1a73e8; word-break: break-all; user-select: all;">
-        https://yagona-bank-mvp.onrender.com
-      </div>
-      <button class="btn" onclick="closeModals()">Yopish</button>
-    </div>
-  </div>
-
-  <!-- Ovozli yordamchi modali -->
-  <div class="modal-backdrop" id="voiceModal">
-    <div class="modal">
-      <h3>🎙️ Ovozli AI-Bankir</h3>
-      <button class="btn btn-voice" id="micBtn" onclick="startListening()">Mikrofonni yoqish va gapirish</button>
-      <div class="voice-box">
-        <div style="color: #5b21b6; font-weight: 700; margin-bottom: 4px;" id="voiceStatus">Tayyor. Buyruq bering:</div>
-        <div id="voiceHeard" style="font-style: italic; color: #334155; margin-bottom: 8px;"></div>
-        <div id="voiceReply" style="font-weight: 700; color: #0f172a;"></div>
-      </div>
-      <div class="chip-row">
-        <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
-        <button class="chip" onclick="sendVoiceText('Pul o\'tkazish')">"Pul o'tkazish"</button>
-        <button class="chip" onclick="sendVoiceText('Kartamni muzlat')">"Kartamni muzlat"</button>
-        <button class="chip" onclick="sendVoiceText('Ma\'lumotnoma kerak')">"Ma'lumotnoma"</button>
+  <!-- Asosiy Mobil Ilova Qobig'i -->
+  <div class="app-shell">
+    <div class="topbar">
+      <div class="user-chip">
+        <div class="avatar" id="userAvatar">YB</div>
+        <div>
+          <strong id="userNameTop" style="font-size: 0.95em;">Yuklanmoqda...</strong>
+          <div id="userPhoneTop" style="font-size: 0.76em; color: var(--muted);">...</div>
+        </div>
       </div>
       <div style="display: flex; gap: 6px;">
-        <input type="text" id="voiceManualInput" placeholder="Buyruqni yozing..." />
-        <button class="btn btn-primary btn-sm" onclick="sendManualVoice()">Yuborish</button>
+        <button class="btn btn-outline btn-sm" id="easyBtn" onclick="toggleEasyMode()">Oson rejim</button>
+        <button class="btn btn-sm" style="background: #e2e8f0; color: #0f172a;" onclick="logoutApp()">Chiqish</button>
       </div>
+    </div>
+
+    <!-- 1. ASOSIY BO'LIM -->
+    <div class="tab-view active" id="view-home">
+      <div class="balance-hero">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 0.82em; opacity: 0.85;">Umumiy faol balans</span>
+          <span id="tgStatusChip" style="font-size: 0.75em; background: rgba(255,255,255,0.16); padding: 3px 9px; border-radius: 20px;">🛡️ 2FA</span>
+        </div>
+        <div class="balance-amount" id="totalBalanceText">0 so‘m</div>
+        <div class="quick-grid">
+          <button class="quick-item" onclick="switchTab('transfer')"><span class="ico">💸</span>O‘tkazma</button>
+          <button class="quick-item" onclick="switchTab('payments')"><span class="ico">🧾</span>To‘lovlar</button>
+          <button class="quick-item" onclick="openAddCardModal()"><span class="ico">💳</span>+ Karta</button>
+          <button class="quick-item" onclick="openVoiceModal()"><span class="ico">🎙️</span>Ovozli AI</button>
+        </div>
+      </div>
+
+      <div class="cards-header">
+        <span class="section-title">Mening kartalarim</span>
+        <button class="btn btn-primary btn-sm" onclick="openAddCardModal()">+ Karta qo‘shish</button>
+      </div>
+      <div id="cardsList" style="display: flex; flex-direction: column; gap: 12px;"></div>
+
+      <div class="panel">
+        <div class="section-title">So‘nggi amaliyotlar</div>
+        <div id="txList"></div>
+      </div>
+    </div>
+
+    <!-- 2. O'TKAZMALAR BO'LIMI -->
+    <div class="tab-view" id="view-transfer">
+      <div class="panel">
+        <div class="section-title">💸 Kartadan kartaga o‘tkazma (P2P)</div>
+        <div id="limitBanner" style="background: #fffbeb; border: 1px solid #fde68a; color: #92400e; padding: 10px; border-radius: 10px; font-size: 0.82em;">
+          Himoya limiti yuklanmoqda...
+        </div>
+
+        <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan:</label>
+        <select id="txFromCard"></select>
+
+        <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
+        <input type="text" id="txToCard" maxlength="19" placeholder="8600 0000 0000 0000" oninput="formatCardInput(this)" />
+
+        <label style="font-size: 0.82em; font-weight: 700;">Summa (so‘m):</label>
+        <input type="number" id="txAmount" placeholder="Masalan: 150000" />
+
+        <div class="chip-row">
+          <button type="button" class="chip" onclick="document.getElementById('txAmount').value=50000">50 000</button>
+          <button type="button" class="chip" onclick="document.getElementById('txAmount').value=250000">250 000</button>
+          <button type="button" class="chip" onclick="document.getElementById('txAmount').value=600000">600 000 (2FA)</button>
+        </div>
+
+        <div class="error-text" id="txError"></div>
+        <button class="btn btn-primary" onclick="submitTransfer()">Pul o‘tkazish</button>
+      </div>
+    </div>
+
+    <!-- 3. TO'LOVLAR BO'LIMI -->
+    <div class="tab-view" id="view-payments">
+      <div class="panel">
+        <div class="section-title">🧾 Xizmatlar va Kommunal to‘lovlar</div>
+        <div class="service-grid" id="serviceGrid">
+          <button type="button" class="service-tile active" onclick="selectService('mobile', 'Mobil aloqa', ['Uzmobile', 'Beeline', 'Ucell', 'Mobiuz'], 'Telefon raqami (+998...)', this)">
+            <strong>📱 Mobil aloqa</strong>
+            <span>Uzmobile, Beeline, Ucell</span>
+          </button>
+          <button type="button" class="service-tile" onclick="selectService('electric', 'Elektr energiyasi', ['Hududiy elektr tarmoqlari'], 'Shaxsiy hisob raqam (7-10 raqam)', this)">
+            <strong>⚡ Elektr energiyasi</strong>
+            <span>HETK hisoblagich</span>
+          </button>
+          <button type="button" class="service-tile" onclick="selectService('gas', 'Tabiiy gaz', ['Hududgazta\'minot'], 'Aboneent hisob raqami', this)">
+            <strong>🔥 Tabiiy gaz</strong>
+            <span>Hududgaz hisobi</span>
+          </button>
+          <button type="button" class="service-tile" onclick="selectService('internet', 'Internet va TV', ['Uzonline', 'Turon Telecom', 'Sarkor'], 'Login yoki shartnoma raqami', this)">
+            <strong>🌐 Internet / Wi-Fi</strong>
+            <span>Uy interneti to‘lovi</span>
+          </button>
+        </div>
+
+        <label style="font-size: 0.82em; font-weight: 700;">Provayder:</label>
+        <select id="payProvider"></select>
+
+        <label id="payAccountLabel" style="font-size: 0.82em; font-weight: 700;">Telefon raqami (+998...):</label>
+        <input type="text" id="payAccount" placeholder="+998 90 123 45 67" />
+
+        <label style="font-size: 0.82em; font-weight: 700;">To‘lov summasi (so‘m):</label>
+        <input type="number" id="payAmount" placeholder="Masalan: 30000" />
+
+        <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan to‘lanadi:</label>
+        <select id="payFromCard"></select>
+
+        <div class="error-text" id="payError"></div>
+        <button class="btn btn-success" onclick="submitPayment()">To‘lovni amalga oshirish</button>
+      </div>
+    </div>
+
+    <!-- 4. QR VA ELEKTRON HUJJATLAR BO'LIMI -->
+    <div class="tab-view" id="view-qr">
+      <div class="panel">
+        <div class="section-title">📄 QR-kodli Elektron Ma'lumotnoma</div>
+        <p style="font-size: 0.84em; color: var(--muted);">
+          Bank va pensiya hisoblari holati yoki kredit qarzdorligi yo‘qligi haqida rasmiy QR-kodli PDF hujjat yuklab oling.
+        </p>
+        <select id="certTypeSelect">
+          <option value="Kredit qarzdorligi yo'qligi haqida ma'lumotnoma">Kredit qarzdorligi yo‘qligi haqida</option>
+          <option value="Pensiya va bank hisob raqami rekviziti">Pensiya va bank hisob raqami rekviziti</option>
+        </select>
+        <input type="text" id="certHolderInput" placeholder="F.I.Sh." />
+        <button class="btn btn-primary" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
+        <div id="certResultBox" style="display:none; padding:12px; background:#f0fdf4; border-radius:12px; font-size:0.85em;">
+          <strong style="color:var(--success);">PDF tayyor!</strong><br/>
+          QR-kodni tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:var(--primary);">Havolani ochish</a>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-title">💳 Yangi plastik karta buyurtma</div>
+        <select id="orderBankSelect">
+          <option>Xalq banki (Pensiya / Humo)</option>
+          <option>Kapitalbank (Uzcard)</option>
+          <option>Agrobank (Humo)</option>
+        </select>
+        <input type="text" id="orderAddressInput" placeholder="Uy manzili (kuryer yetkazib berishi uchun)" />
+        <button class="btn btn-outline" onclick="requestOrder()">Buyurtma berish (2FA himoyali)</button>
+        <div id="ordersList" style="display: flex; flex-direction: column; gap: 6px;"></div>
+      </div>
+    </div>
+
+    <!-- 5. PROFIL, XAVFSIZLIK VA APK BO'LIMI -->
+    <div class="tab-view" id="view-profile">
+      <div class="panel">
+        <div class="section-title">🛡️ Oila nazorati (2FA) va Telegram Mini App</div>
+        <label style="font-size: 0.8em; font-weight: 700;">F.I.Sh.:</label>
+        <input type="text" id="profFullName" />
+        <label style="font-size: 0.8em; font-weight: 700;">Vasiy (Oila a'zosi) ismi va telefoni:</label>
+        <input type="text" id="profGuardianName" placeholder="Vasiy ismi" />
+        <input type="text" id="profGuardianPhone" placeholder="Vasiy telefoni" />
+        <label style="font-size: 0.85em; display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="profGuardianEnabled" style="width: auto;" />
+          Muhim amallarda Telegram 2FA tasdig‘ini so‘rash
+        </label>
+        <label style="font-size: 0.8em; font-weight: 700;">2FA talab qilinadigan limit (so‘m):</label>
+        <input type="number" id="profTransferLimit" />
+
+        <div class="tg-box">
+          <strong style="color: #0369a1;">Telegram Bot & Mini App integratsiyasi:</strong>
+          <input type="text" id="profTgToken" placeholder="Bot Token (@BotFather dan)" />
+          <div style="display: flex; gap: 6px;">
+            <input type="text" id="profTgChatId" placeholder="Vasiy Chat ID" />
+            <button type="button" class="btn btn-tg btn-sm" onclick="detectTelegramChat()">Chat ID topish</button>
+          </div>
+          <button type="button" class="btn btn-sm" style="background: #e0f2fe; color: #0369a1; width: 100%;" onclick="testTelegramMsg()">
+            1. Telegramga test xabar yuborish
+          </button>
+          <button type="button" class="btn btn-tg btn-sm" style="width: 100%;" onclick="setupTelegramMiniApp()">
+            2. 📲 Telegramda Mini App tugmasini chiqarish
+          </button>
+          <div id="tgStatusMsg" style="font-size: 0.84em;"></div>
+        </div>
+
+        <input type="password" id="profNewPin" maxlength="4" placeholder="Yangi PIN-kod (o'zgartirish uchun)" />
+        <button class="btn btn-primary" onclick="saveProfileSettings()">Sozlamalarni saqlash</button>
+      </div>
+
+      <div class="panel">
+        <div class="section-title">📲 Android (.apk) va Kiberxavfsizlik</div>
+        <button class="btn btn-outline" onclick="openAuditModal()">Xavfsizlik Audit Jurnalini ko‘rish</button>
+        <div style="background: #f8fafc; border: 1px dashed #94a3b8; padding: 12px; border-radius: 12px; font-size: 0.82em; line-height: 1.45;">
+          <strong>Telefonga haqiqiy ilova (.apk) qilib o‘rnatish:</strong><br/>
+          1. Brauzerda <strong>pwabuilder.com</strong> saytiga kiring.<br/>
+          2. Saytingiz manzilini (<strong>https://yagona-bank-mvp.onrender.com</strong>) kiriting va <strong>Package for stores → Android</strong> tugmasini bosing — tayyor <strong>.apk</strong> faylni yuklab olasiz!
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pastki Mobil Navigatsiya -->
+  <nav class="bottom-nav">
+    <button class="nav-btn active" id="nav-home" onclick="switchTab('home')"><span class="nav-ico">🏠</span>Asosiy</button>
+    <button class="nav-btn" id="nav-transfer" onclick="switchTab('transfer')"><span class="nav-ico">💸</span>O‘tkazma</button>
+    <button class="nav-btn" id="nav-payments" onclick="switchTab('payments')"><span class="nav-ico">🧾</span>To‘lovlar</button>
+    <button class="nav-btn" id="nav-qr" onclick="switchTab('qr')"><span class="nav-ico">📄</span>Hujjat/QR</button>
+    <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
+  </nav>
+
+  <!-- Karta qo'shish modali -->
+  <div class="modal-backdrop" id="addCardModal">
+    <div class="modal">
+      <h3>💳 Yangi bank kartasini ulash</h3>
+      <label style="font-size: 0.82em; font-weight: 700;">Bank nomi:</label>
+      <input type="text" id="newCardBank" placeholder="Masalan: Kapitalbank / Xalq banki" />
+      <label style="font-size: 0.82em; font-weight: 700;">Karta turi:</label>
+      <select id="newCardType">
+        <option value="Humo">Humo (9860)</option>
+        <option value="Uzcard">Uzcard (8600)</option>
+        <option value="Visa">Visa (4278)</option>
+        <option value="Mastercard">Mastercard (5440)</option>
+      </select>
+      <label style="font-size: 0.82em; font-weight: 700;">16 xonali karta raqami:</label>
+      <input type="text" id="newCardNumber" maxlength="19" placeholder="9860 0000 0000 0000" oninput="formatCardInput(this)" />
+      <label style="font-size: 0.82em; font-weight: 700;">Boshlang‘ich balans (so‘m):</label>
+      <input type="number" id="newCardBalance" value="500000" />
+      <label style="font-size: 0.82em; font-weight: 700;">Karta dizayni:</label>
+      <select id="newCardTheme">
+        <option value="blue">Ko‘k (Kapital / Classic)</option>
+        <option value="emerald">Yashil (Xalq banki / Pensiya)</option>
+        <option value="indigo">Binafsha (Yagona Virtual)</option>
+        <option value="amber">Oltin (Visa Gold)</option>
+        <option value="dark">Qora (Platinum)</option>
+      </select>
+      <div class="error-text" id="addCardError"></div>
+      <button class="btn btn-primary" onclick="submitAddCard()">Kartani qo‘shish</button>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
   </div>
@@ -531,147 +707,74 @@
   <!-- 2FA Tasdiqlash modali -->
   <div class="modal-backdrop" id="otpModal">
     <div class="modal">
-      <h3>Oila nazorati tasdig‘i (2FA)</h3>
+      <h3>🔐 Oila nazorati tasdig‘i (2FA)</h3>
       <p style="font-size: 0.88em; color: #334155;" id="otpReason"></p>
-      <input type="text" id="otpInput" maxlength="4" placeholder="4 xonali tasdiqlash kodini kiriting" />
+      <input type="text" id="otpInput" maxlength="4" inputmode="numeric" placeholder="4 xonali tasdiqlash kodi" />
       <div class="error-text" id="otpError"></div>
       <button class="btn btn-primary" onclick="verifyOtp()">Tasdiqlash</button>
       <button class="btn" onclick="closeModals()">Bekor qilish</button>
     </div>
   </div>
 
-  <!-- Karta buyurtma modali -->
-  <div class="modal-backdrop" id="orderModal">
+  <!-- Ovozli AI modali -->
+  <div class="modal-backdrop" id="voiceModal">
     <div class="modal">
-      <h3>Yangi karta buyurtma qilish</h3>
-      <select id="bankSelect">
-        <option>Xalq banki (Pensiya / Humo)</option>
-        <option>Kapitalbank (Uzcard)</option>
-        <option>Agrobank (Humo)</option>
-      </select>
-      <input type="text" id="addressInput" placeholder="Yetkazib berish manzili..." />
-      <button class="btn btn-primary" onclick="requestOrder()">Davom etish</button>
+      <h3>🎙️ Ovozli AI-Bankir</h3>
+      <button class="btn btn-voice" id="micBtn" onclick="startListening()">Mikrofonni yoqish va gapirish</button>
+      <div style="background: #f5f3ff; border: 1.5px solid #ddd6fe; border-radius: 12px; padding: 12px; font-size: 0.88em;">
+        <div id="voiceStatus" style="color: #5b21b6; font-weight: 700;">Tayyor. Buyruq bering:</div>
+        <div id="voiceHeard" style="font-style: italic; margin: 4px 0;"></div>
+        <div id="voiceReply" style="font-weight: 700;"></div>
+      </div>
+      <div class="chip-row">
+        <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
+        <button class="chip" onclick="sendVoiceText('Pul o\'tkazish')">"Pul o'tkazish"</button>
+        <button class="chip" onclick="sendVoiceText('To\'lovlar')">"To'lovlar"</button>
+        <button class="chip" onclick="sendVoiceText('Kartamni muzlat')">"Kartamni muzlat"</button>
+      </div>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
   </div>
 
-  <!-- Ma'lumotnoma modali -->
-  <div class="modal-backdrop" id="certModal">
+  <!-- Audit Log modali -->
+  <div class="modal-backdrop" id="auditModal">
     <div class="modal">
-      <h3>Elektron ma'lumotnoma (PDF)</h3>
-      <select id="certTypeSelect">
-        <option value="Kredit qarzdorligi yo'qligi haqida ma'lumotnoma">Kredit qarzdorligi yo‘qligi haqida</option>
-        <option value="Pensiya va bank hisob raqami rekviziti">Pensiya va hisob raqami rekviziti</option>
-      </select>
-      <input type="text" id="certHolderInput" placeholder="F.I.Sh. (Masalan: Abdusalomov Muslimbek)" />
-      <button class="btn btn-primary" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
-      <div id="certResultBox" style="display:none; padding:12px; background:#e6f4ea; border-radius:10px; font-size:0.85em;">
-        <strong style="color:#188038;">PDF tayyor!</strong><br/>
-        QR-kodni tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:#1a73e8;">Havolani ochish</a>
-      </div>
+      <h3>🛡️ Xavfsizlik Audit Jurnali</h3>
+      <div id="auditList" style="display: flex; flex-direction: column; gap: 8px;">Yuklanmoqda...</div>
       <button class="btn" onclick="closeModals()">Yopish</button>
     </div>
   </div>
 
   <script>
     let authToken = null;
-    let appState = { cards: [], guardian: {}, orders: [], transactions: [], mobile_url: "" };
-    let enteredPin = "";
+    let state = { user: {}, total_balance: 0, cards: [], transactions: [], orders: [] };
+    let currentPayCategory = "mobile";
 
-    // Telegram Mini App SDK ishga tushirish
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
     const tgWebApp = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
     if (tgWebApp && tgWebApp.initData) {
       tgWebApp.ready();
       tgWebApp.expand();
-      if (tgWebApp.enableClosingConfirmation) {
-        tgWebApp.enableClosingConfirmation();
-      }
       const tgUser = tgWebApp.initDataUnsafe && tgWebApp.initDataUnsafe.user;
       if (tgUser && tgUser.first_name) {
-        document.getElementById("lockSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
-        document.getElementById("headerSubtitle").textContent = `✈️ Telegram Mini App • ${tgUser.first_name}`;
+        document.getElementById("authSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
       }
     }
 
-    function haptic(type = "light") {
-      try {
-        if (tgWebApp && tgWebApp.HapticFeedback) {
-          if (type === "error" || type === "success" || type === "warning") {
-            tgWebApp.HapticFeedback.notificationOccurred(type);
-          } else {
-            tgWebApp.HapticFeedback.impactOccurred(type);
-          }
-        }
-      } catch (e) {}
+    function switchAuthMode(mode) {
+      document.getElementById("tabLoginBtn").classList.toggle("active", mode === "login");
+      document.getElementById("tabRegBtn").classList.toggle("active", mode === "register");
+      document.getElementById("loginForm").style.display = mode === "login" ? "flex" : "none";
+      document.getElementById("registerForm").style.display = mode === "register" ? "flex" : "none";
     }
 
-    function numberToUzbekWords(num) {
-      if (num === 0) return "nol";
-      const ones = ["", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz"];
-      const tens = ["", "o'n", "yigirma", "o'ttiz", "qirq", "ellik", "oltmish", "yetmish", "sakson", "to'qson"];
-
-      function chunkToWords(n) {
-        let res = [];
-        const h = Math.floor(n / 100);
-        const t = Math.floor((n % 100) / 10);
-        const o = n % 10;
-        if (h > 0) res.push(ones[h] + " yuz");
-        if (t > 0) res.push(tens[t]);
-        if (o > 0) res.push(ones[o]);
-        return res.join(" ");
-      }
-
-      const parts = [];
-      const milliard = Math.floor(num / 1000000000);
-      const million = Math.floor((num % 1000000000) / 1000000);
-      const ming = Math.floor((num % 1000000) / 1000);
-      const birlik = num % 1000;
-
-      if (milliard > 0) parts.push(chunkToWords(milliard) + " milliard");
-      if (million > 0) parts.push(chunkToWords(million) + " million");
-      if (ming > 0) parts.push(chunkToWords(ming) + " ming");
-      if (birlik > 0) parts.push(chunkToWords(birlik));
-
-      return parts.join(" ");
-    }
-
-    function prepareTextForSpeech(text) {
-      let spoken = text.replace(/\d[\d\s]*\d|\d/g, (match) => {
-        const cleanDigits = match.replace(/\s+/g, "");
-        const val = parseInt(cleanDigits, 10);
-        return isNaN(val) ? match : " " + numberToUzbekWords(val) + " ";
-      });
-      return spoken.replace(/['‘’`]/g, "").replace(/\s+/g, " ").trim();
-    }
-
-    function speakText(text, force = false) {
-      if (!force && !document.body.classList.contains("easy-mode")) return;
-      if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const cleanText = prepareTextForSpeech(text);
-        const msg = new SpeechSynthesisUtterance(cleanText);
-        const voices = window.speechSynthesis.getVoices();
-        const uzVoice = voices.find(v => v.lang.toLowerCase().startsWith("uz"));
-        const trVoice = voices.find(v => v.lang.toLowerCase().startsWith("tr"));
-        if (uzVoice) { msg.voice = uzVoice; msg.lang = uzVoice.lang; }
-        else if (trVoice) { msg.voice = trVoice; msg.lang = trVoice.lang; }
-        else { msg.lang = "uz-UZ"; }
-        msg.rate = 0.95;
-        window.speechSynthesis.speak(msg);
-      }
-    }
-
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
-    }
-
-    function forceLock(reasonMsg = "") {
-      authToken = null;
-      enteredPin = "";
-      updateDots();
-      closeModals();
-      document.getElementById("pinError").textContent = reasonMsg;
-      document.getElementById("lockScreen").classList.remove("hidden");
+    function fillDemoLogin() {
+      document.getElementById("loginPhone").value = "+998 90 123-45-67";
+      document.getElementById("loginPin").value = "1234";
+      submitLogin();
     }
 
     async function apiFetch(url, options = {}) {
@@ -682,150 +785,153 @@
       let data = {};
       try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { detail: raw }; }
 
-      if (res.status === 401 && url !== "/api/login") {
-        forceLock(data.detail || "Sessiya tugadi. Qayta kiring.");
+      if (res.status === 401 && url !== "/api/login" && url !== "/api/register") {
+        authToken = null;
+        document.getElementById("authScreen").classList.remove("hidden");
         throw new Error(data.detail || "Sessiya tugadi");
       }
-
       if (!res.ok) throw new Error(data.detail || "Server xatosi");
       return data;
     }
 
-    function updateDots() {
-      document.querySelectorAll("#pinDots .dot").forEach((d, i) => d.classList.toggle("filled", i < enteredPin.length));
-    }
-
-    function pressPin(num) {
-      if (enteredPin.length >= 4) return;
-      haptic("light");
-      enteredPin += num;
-      updateDots();
-      if (enteredPin.length === 4) setTimeout(submitPin, 120);
-    }
-
-    function backspacePin() { haptic("light"); enteredPin = enteredPin.slice(0, -1); updateDots(); }
-    function clearPin() { haptic("light"); enteredPin = ""; document.getElementById("pinError").textContent = ""; updateDots(); }
-
-    async function submitPin() {
-      const errEl = document.getElementById("pinError");
+    async function submitLogin() {
+      const phone = document.getElementById("loginPhone").value.trim();
+      const pin = document.getElementById("loginPin").value.trim();
+      const errEl = document.getElementById("loginError");
+      errEl.textContent = "";
       try {
-        const res = await apiFetch("/api/login", {
-          method: "POST",
-          body: JSON.stringify({ pin: enteredPin })
-        });
-        haptic("success");
+        const res = await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ phone, pin }) });
         authToken = res.token;
-        enteredPin = "";
-        updateDots();
-        errEl.textContent = "";
-        document.getElementById("lockScreen").classList.add("hidden");
+        document.getElementById("loginPin").value = "";
+        document.getElementById("authScreen").classList.add("hidden");
         await loadState();
-        speakText("Xush kelibsiz");
       } catch (err) {
-        haptic("error");
-        enteredPin = "";
-        updateDots();
         errEl.textContent = err.message;
       }
     }
 
-    async function lockApp() {
-      if (authToken) {
-        try {
-          await fetch("/api/logout", {
-            method: "POST",
-            headers: { "X-Token": authToken }
-          });
-        } catch (e) {}
+    async function submitRegister() {
+      const full_name = document.getElementById("regName").value.trim();
+      const phone = document.getElementById("regPhone").value.trim();
+      const pin = document.getElementById("regPin").value.trim();
+      const errEl = document.getElementById("regError");
+      errEl.textContent = "";
+      try {
+        const res = await apiFetch("/api/register", { method: "POST", body: JSON.stringify({ full_name, phone, pin }) });
+        authToken = res.token;
+        document.getElementById("authScreen").classList.add("hidden");
+        await loadState();
+      } catch (err) {
+        errEl.textContent = err.message;
       }
-      forceLock("");
+    }
+
+    async function logoutApp() {
+      if (authToken) {
+        try { await fetch("/api/logout", { method: "POST", headers: { "X-Token": authToken } }); } catch (e) {}
+      }
+      authToken = null;
+      document.getElementById("authScreen").classList.remove("hidden");
+    }
+
+    function fmtSum(num) {
+      return Number(num || 0).toLocaleString("ru-RU") + " so‘m";
     }
 
     async function loadState() {
-      appState = await apiFetch("/api/state");
+      state = await apiFetch("/api/state");
       renderAll();
     }
 
     function renderAll() {
-      const g = appState.guardian;
-      const limFmt = (g.transfer_limit || 500000).toLocaleString("ru-RU");
-      document.getElementById("guardianStatusText").textContent = g.enabled ? "Yoqilgan" : "O‘chirilgan";
-      document.getElementById("guardianDisplay").textContent = `${g.name} • Limit: ${limFmt} so‘m`;
+      const u = state.user;
+      document.getElementById("userNameTop").textContent = u.full_name || "Mijoz";
+      document.getElementById("userPhoneTop").textContent = u.phone || "";
+      const initials = (u.full_name || "YB").split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
+      document.getElementById("userAvatar").textContent = initials || "YB";
+      document.getElementById("totalBalanceText").textContent = fmtSum(state.total_balance);
 
-      const tgBadge = document.getElementById("tgBadge");
-      if (g.tg_connected) {
-        tgBadge.style.color = "#0088cc";
-        tgBadge.textContent = "✈️ Telegram 2FA ulangan";
+      const tgChip = document.getElementById("tgStatusChip");
+      tgChip.textContent = u.tg_connected ? "✈️ Telegram 2FA faol" : "🛡️ 2FA (Sinov)";
+
+      // Kartalar
+      const cardsEl = document.getElementById("cardsList");
+      if (state.cards.length === 0) {
+        cardsEl.innerHTML = `<div class="panel" style="text-align:center; color:var(--muted);">Hali kartalar yo‘q. "+ Karta qo‘shish" tugmasini bosing.</div>`;
       } else {
-        tgBadge.style.color = "#64748b";
-        tgBadge.textContent = "✈️ Telegram ulanmagan (Sozlashni bosing)";
+        cardsEl.innerHTML = state.cards.map(c => `
+          <div class="bank-card theme-${c.theme} ${c.frozen ? 'frozen' : ''}">
+            <div class="card-row">
+              <strong>${c.bank}</strong>
+              <span style="font-size:0.78em; background:rgba(255,255,255,0.2); padding:3px 9px; border-radius:20px;">
+                ${c.frozen ? "Muzlatilgan" : c.card_type}
+              </span>
+            </div>
+            <div class="card-bal">${fmtSum(c.balance)}</div>
+            <div class="card-digits">${c.card_masked}</div>
+            <div class="card-actions">
+              <button class="card-mini-btn" onclick="topupCardPrompt(${c.id})">+ To‘ldirish</button>
+              <button class="card-mini-btn danger" onclick="toggleFreezeCard(${c.id}, ${c.frozen})">
+                ${c.frozen ? "Faollashtirish" : "SOS Muzlatish"}
+              </button>
+              <button class="card-mini-btn danger" style="flex:0.45;" onclick="removeCard(${c.id})">🗑️</button>
+            </div>
+          </div>
+        `).join("");
       }
 
-      document.getElementById("mobileUrlBox").textContent = appState.mobile_url || window.location.origin;
+      // Select menyularni to'ldirish
+      const cardOptions = state.cards.map(c =>
+        `<option value="${c.id}" ${c.frozen ? "disabled" : ""}>${c.bank} (${fmtSum(c.balance)})${c.frozen ? " [Muzlatilgan]" : ""}</option>`
+      ).join("");
+      document.getElementById("txFromCard").innerHTML = cardOptions;
+      document.getElementById("payFromCard").innerHTML = cardOptions;
 
-      const container = document.getElementById("cardsContainer");
-      container.innerHTML = "";
-      appState.cards.forEach(card => {
-        const div = document.createElement("div");
-        div.className = "bank-card" + (card.frozen ? " frozen" : "");
-        div.innerHTML = `
-          <div class="card-top">
-            <strong>${card.bank}</strong>
-            <span class="badge">${card.frozen ? "Muzlatilgan" : "Faol"}</span>
-          </div>
-          <div class="balance">${card.balance}</div>
-          <div class="card-num">${card.number} • ${card.type}</div>
-          <button class="btn ${card.frozen ? "btn-success" : "btn-danger"}" onclick="handleCardAction(${card.id}, ${card.frozen})">
-            ${card.frozen ? "Kartani faollashtirish" : "SOS: Kartani muzlatish"}
-          </button>
-        `;
-        container.appendChild(div);
-      });
+      document.getElementById("limitBanner").innerHTML =
+        `🛡️ <strong>Xavfsizlik:</strong> <strong>${fmtSum(u.transfer_limit)}</strong> dan katta o‘tkazmalarda vasiy (${u.guardian_name}) Telegram 2FA kodi so‘raladi.`;
 
-      const txEl = document.getElementById("txContainer");
-      if (!appState.transactions || appState.transactions.length === 0) {
-        txEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Amaliyotlar yo‘q</div>`;
+      // Amaliyotlar
+      const txEl = document.getElementById("txList");
+      if (state.transactions.length === 0) {
+        txEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Amaliyotlar tarixi bo‘sh</div>`;
       } else {
-        txEl.innerHTML = appState.transactions.map(t => `
-          <div class="order-item">
+        txEl.innerHTML = state.transactions.map(t => `
+          <div class="tx-item">
             <div>
               <strong>${t.title}</strong><br/>
-              <span style="color:var(--muted); font-size:0.9em;">${t.card_info} • ${t.created_at}</span>
+              <span style="font-size:0.82em; color:var(--muted);">${t.card_info} • ${t.created_at}</span>
             </div>
             <strong style="color:${t.tx_type === 'in' ? 'var(--success)' : 'var(--danger)'}; white-space:nowrap;">
-              ${t.amount_str}
+              ${t.tx_type === 'in' ? '+' : '-'} ${fmtSum(t.amount)}
             </strong>
           </div>
         `).join("");
       }
 
-      const ordersEl = document.getElementById("ordersContainer");
-      if (appState.orders.length === 0) {
-        ordersEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Hozircha buyurtmalar yo‘q</div>`;
-      } else {
-        ordersEl.innerHTML = appState.orders.map(o => `
-          <div class="order-item">
-            <div>
-              <strong>${o.bank}</strong> — <span style="color:var(--success); font-weight:600;">${o.status}</span><br/>
-              <span style="color:var(--muted);">Manzil: ${o.address} (${o.created_at})</span>
-            </div>
-          </div>
-        `).join("");
-      }
+      // Buyurtmalar
+      const ordEl = document.getElementById("ordersList");
+      ordEl.innerHTML = state.orders.map(o => `
+        <div style="font-size:0.82em; padding:8px; background:#f8fafc; border-radius:8px;">
+          <strong>${o.bank}</strong> — <span style="color:var(--success);">${o.status}</span> (${o.address})
+        </div>
+      `).join("");
+
+      // Profil formasi
+      document.getElementById("profFullName").value = u.full_name || "";
+      document.getElementById("profGuardianName").value = u.guardian_name || "";
+      document.getElementById("profGuardianPhone").value = u.guardian_phone || "";
+      document.getElementById("profGuardianEnabled").checked = u.guardian_enabled;
+      document.getElementById("profTransferLimit").value = u.transfer_limit ?? 500000;
+      document.getElementById("profTgToken").value = u.tg_bot_token_masked || "";
+      document.getElementById("profTgChatId").value = u.tg_chat_id || "";
+      document.getElementById("certHolderInput").value = u.full_name || "";
     }
 
-    function openTransferModal() {
-      const sel = document.getElementById("fromCardSelect");
-      sel.innerHTML = appState.cards.map(c =>
-        `<option value="${c.id}" ${c.frozen ? "disabled" : ""}>${c.bank} (${c.balance})${c.frozen ? " [Muzlatilgan]" : ""}</option>`
-      ).join("");
-      const limFmt = (appState.guardian.transfer_limit || 500000).toLocaleString("ru-RU");
-      document.getElementById("transferLimitNotice").innerHTML =
-        `🛡️ <strong>Firibgarlikdan himoya:</strong> <strong>${limFmt} so‘m</strong> dan katta o‘tkazmalar uchun vasiy (${appState.guardian.name}) Telegram tasdig‘i talab qilinadi.`;
-      document.getElementById("toCardInput").value = "";
-      document.getElementById("transferAmountInput").value = "";
-      document.getElementById("transferError").textContent = "";
-      document.getElementById("transferModal").classList.add("open");
+    function switchTab(tabName) {
+      document.querySelectorAll(".tab-view").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".nav-btn").forEach(el => el.classList.remove("active"));
+      document.getElementById(`view-${tabName}`).classList.add("active");
+      document.getElementById(`nav-${tabName}`).classList.add("active");
     }
 
     function formatCardInput(el) {
@@ -833,39 +939,130 @@
       el.value = digits.replace(/(.{4})/g, "$1 ").trim();
     }
 
-    function setTransferAmount(val) {
-      document.getElementById("transferAmountInput").value = val;
+    function openAddCardModal() {
+      document.getElementById("addCardError").textContent = "";
+      document.getElementById("addCardModal").classList.add("open");
+    }
+
+    async function submitAddCard() {
+      const bank = document.getElementById("newCardBank").value.trim();
+      const card_type = document.getElementById("newCardType").value;
+      const card_number = document.getElementById("newCardNumber").value.trim();
+      const initial_balance = parseInt(document.getElementById("newCardBalance").value, 10) || 0;
+      const theme = document.getElementById("newCardTheme").value;
+      const errEl = document.getElementById("addCardError");
+      errEl.textContent = "";
+
+      try {
+        await apiFetch("/api/cards/add", {
+          method: "POST",
+          body: JSON.stringify({ bank, card_type, card_number, initial_balance, theme })
+        });
+        closeModals();
+        document.getElementById("newCardBank").value = "";
+        document.getElementById("newCardNumber").value = "";
+        await loadState();
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
+    async function topupCardPrompt(cardId) {
+      const raw = prompt("Kartani qancha so'mga to'ldirmoqchisiz?", "200000");
+      if (!raw) return;
+      const amount = parseInt(raw.replace(/\D/g, ""), 10);
+      if (!amount || amount < 1000) return alert("Minimal summa: 1 000 so'm");
+      try {
+        await apiFetch(`/api/cards/${cardId}/topup`, { method: "POST", body: JSON.stringify({ amount }) });
+        await loadState();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function toggleFreezeCard(cardId, isFrozen) {
+      if (!isFrozen) {
+        if (!confirm("Kartani zudlik bilan muzlatmoqchimisiz?")) return;
+        await apiFetch(`/api/cards/${cardId}/freeze`, { method: "POST" });
+        await loadState();
+      } else {
+        const res = await apiFetch("/api/otp/request", {
+          method: "POST",
+          body: JSON.stringify({ action: "unfreeze", card_id: cardId })
+        });
+        if (!res.require_otp) { await loadState(); return; }
+        showOtpModal(res);
+      }
+    }
+
+    async function removeCard(cardId) {
+      if (!confirm("Ushbu kartani ro'yxatdan o'chirmoqchimisiz?")) return;
+      try {
+        await apiFetch(`/api/cards/${cardId}`, { method: "DELETE" });
+        await loadState();
+      } catch (err) {
+        alert(err.message);
+      }
     }
 
     async function submitTransfer() {
-      const fromCardId = parseInt(document.getElementById("fromCardSelect").value, 10);
-      const toCard = document.getElementById("toCardInput").value.trim();
-      const amount = parseInt(document.getElementById("transferAmountInput").value, 10);
-      const errEl = document.getElementById("transferError");
+      const from_card_id = parseInt(document.getElementById("txFromCard").value, 10);
+      const to_card = document.getElementById("txToCard").value.trim();
+      const amount = parseInt(document.getElementById("txAmount").value, 10);
+      const errEl = document.getElementById("txError");
       errEl.textContent = "";
-
-      if (!toCard || isNaN(amount) || amount <= 0) {
-        errEl.textContent = "Karta raqami va summani to‘g‘ri kiriting.";
-        return;
-      }
 
       try {
         const res = await apiFetch("/api/transfer/initiate", {
           method: "POST",
-          body: JSON.stringify({ from_card_id: fromCardId, to_card: toCard, amount })
+          body: JSON.stringify({ from_card_id, to_card, amount })
         });
-        closeModals();
         if (!res.require_otp) {
-          haptic("success");
+          document.getElementById("txToCard").value = "";
+          document.getElementById("txAmount").value = "";
           await loadState();
-          speakText("Pul o'tkazmasi muvaffaqiyatli bajarildi");
+          switchTab("home");
           alert("O‘tkazma muvaffaqiyatli bajarildi!");
           return;
         }
-        haptic("warning");
         showOtpModal(res);
       } catch (err) {
-        haptic("error");
+        errEl.textContent = err.message;
+      }
+    }
+
+    function selectService(cat, title, providers, accLabel, btnEl) {
+      currentPayCategory = cat;
+      document.querySelectorAll(".service-tile").forEach(el => el.classList.remove("active"));
+      btnEl.classList.add("active");
+      document.getElementById("payProvider").innerHTML = providers.map(p => `<option>${p}</option>`).join("");
+      document.getElementById("payAccountLabel").textContent = accLabel + ":";
+    }
+    selectService("mobile", "Mobil aloqa", ["Uzmobile", "Beeline", "Ucell", "Mobiuz"], "Telefon raqami (+998...)", document.querySelector(".service-tile"));
+
+    async function submitPayment() {
+      const from_card_id = parseInt(document.getElementById("payFromCard").value, 10);
+      const provider = document.getElementById("payProvider").value;
+      const account = document.getElementById("payAccount").value.trim();
+      const amount = parseInt(document.getElementById("payAmount").value, 10);
+      const errEl = document.getElementById("payError");
+      errEl.textContent = "";
+
+      try {
+        const res = await apiFetch("/api/pay", {
+          method: "POST",
+          body: JSON.stringify({ from_card_id, category: currentPayCategory, provider, account, amount })
+        });
+        if (!res.require_otp) {
+          document.getElementById("payAccount").value = "";
+          document.getElementById("payAmount").value = "";
+          await loadState();
+          switchTab("home");
+          alert("To‘lov muvaffaqiyatli amalga oshirildi!");
+          return;
+        }
+        showOtpModal(res);
+      } catch (err) {
         errEl.textContent = err.message;
       }
     }
@@ -875,7 +1072,6 @@
       document.getElementById("otpInput").value = "";
       document.getElementById("otpError").textContent = "";
       document.getElementById("otpModal").classList.add("open");
-
       if (!res.tg_sent && res.sms_preview) {
         const toast = document.getElementById("smsToast");
         document.getElementById("smsText").textContent = res.sms_preview;
@@ -884,99 +1080,130 @@
       }
     }
 
-    function openSettingsModal() {
-      const g = appState.guardian;
-      document.getElementById("guardianNameInput").value = g.name || "";
-      document.getElementById("guardianPhoneInput").value = g.phone || "";
-      document.getElementById("guardianToggleInput").checked = g.enabled;
-      document.getElementById("transferLimitInput").value = g.transfer_limit ?? 500000;
-      document.getElementById("tgTokenInput").value = g.tg_bot_token_masked || "";
-      document.getElementById("tgChatIdInput").value = g.tg_chat_id || "";
-      document.getElementById("tgStatusMsg").textContent = "";
-      document.getElementById("newPinInput").value = "";
-      document.getElementById("settingsModal").classList.add("open");
+    async function verifyOtp() {
+      const code = document.getElementById("otpInput").value.trim();
+      try {
+        await apiFetch("/api/otp/verify", { method: "POST", body: JSON.stringify({ code }) });
+        closeModals();
+        document.getElementById("smsToast").classList.remove("show");
+        await loadState();
+        switchTab("home");
+        alert("Tasdiqlandi va bajarildi!");
+      } catch (err) {
+        document.getElementById("otpError").textContent = err.message;
+      }
+    }
+
+    async function requestOrder() {
+      const bank = document.getElementById("orderBankSelect").value;
+      const address = document.getElementById("orderAddressInput").value.trim();
+      if (!address) return alert("Yetkazib berish manzilini kiriting.");
+      const res = await apiFetch("/api/otp/request", {
+        method: "POST",
+        body: JSON.stringify({ action: "order_card", bank, address })
+      });
+      document.getElementById("orderAddressInput").value = "";
+      if (!res.require_otp) { await loadState(); alert("Buyurtma qabul qilindi!"); return; }
+      showOtpModal(res);
+    }
+
+    async function downloadPdfCert() {
+      const docType = document.getElementById("certTypeSelect").value;
+      const holderName = document.getElementById("certHolderInput").value.trim();
+      const btn = document.getElementById("downloadCertBtn");
+      btn.disabled = true;
+      btn.textContent = "PDF tayyorlanmoqda...";
+      try {
+        const res = await fetch("/api/certificates/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Token": authToken },
+          body: JSON.stringify({ doc_type: docType, holder_name: holderName })
+        });
+        if (!res.ok) throw new Error("PDF yaratishda xatolik");
+        const certId = res.headers.get("X-Cert-Id");
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${certId || "malumotnoma"}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        document.getElementById("certResultBox").style.display = "block";
+        const link = document.getElementById("certVerifyLink");
+        link.href = `/verify/${certId}`;
+        link.textContent = `Tekshirish (${certId})`;
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "PDF va QR-kod yaratish";
+      }
     }
 
     async function detectTelegramChat() {
-      const token = document.getElementById("tgTokenInput").value.trim();
-      const statusEl = document.getElementById("tgStatusMsg");
-      statusEl.style.color = "#0369a1";
-      statusEl.textContent = "Telegramdan qidirilmoqda...";
-
+      const token = document.getElementById("profTgToken").value.trim();
+      const st = document.getElementById("tgStatusMsg");
+      st.style.color = "#0369a1";
+      st.textContent = "Qidirilmoqda...";
       try {
-        const res = await apiFetch("/api/telegram/detect-chat", {
-          method: "POST",
-          body: JSON.stringify({ bot_token: token })
-        });
-        document.getElementById("tgChatIdInput").value = res.chat_id;
-        statusEl.style.color = "#188038";
-        statusEl.textContent = `Topildi: ${res.name} (ID: ${res.chat_id}). Endi "Bazaga saqlash" ni bosing!`;
+        const res = await apiFetch("/api/telegram/detect-chat", { method: "POST", body: JSON.stringify({ bot_token: token }) });
+        document.getElementById("profTgChatId").value = res.chat_id;
+        st.style.color = "#16a34a";
+        st.textContent = `Topildi: ${res.name} (ID: ${res.chat_id}). Endi "Sozlamalarni saqlash" ni bosing!`;
       } catch (err) {
-        statusEl.style.color = "#d93025";
-        statusEl.textContent = err.message;
+        st.style.color = "#dc2626";
+        st.textContent = err.message;
       }
     }
 
     async function testTelegramMsg() {
-      const token = document.getElementById("tgTokenInput").value.trim();
-      const chatId = document.getElementById("tgChatIdInput").value.trim();
-      const statusEl = document.getElementById("tgStatusMsg");
-      statusEl.style.color = "#0369a1";
-      statusEl.textContent = "Test xabar yuborilmoqda...";
-
+      const token = document.getElementById("profTgToken").value.trim();
+      const chatId = document.getElementById("profTgChatId").value.trim();
+      const st = document.getElementById("tgStatusMsg");
       try {
-        await apiFetch("/api/telegram/test", {
-          method: "POST",
-          body: JSON.stringify({ bot_token: token, chat_id: chatId })
-        });
-        statusEl.style.color = "#188038";
-        statusEl.textContent = "Telegramga xabar bordi! Tekshirib ko‘ring.";
+        await apiFetch("/api/telegram/test", { method: "POST", body: JSON.stringify({ bot_token: token, chat_id: chatId }) });
+        st.style.color = "#16a34a";
+        st.textContent = "Telegramga test xabar bordi!";
       } catch (err) {
-        statusEl.style.color = "#d93025";
-        statusEl.textContent = err.message;
+        st.style.color = "#dc2626";
+        st.textContent = err.message;
       }
     }
 
     async function setupTelegramMiniApp() {
-      const token = document.getElementById("tgTokenInput").value.trim();
-      const chatId = document.getElementById("tgChatIdInput").value.trim();
-      const statusEl = document.getElementById("tgStatusMsg");
-      statusEl.style.color = "#0369a1";
-      statusEl.textContent = "Telegram Mini App tugmasi o‘rnatilmoqda...";
-
+      const token = document.getElementById("profTgToken").value.trim();
+      const chatId = document.getElementById("profTgChatId").value.trim();
+      const st = document.getElementById("tgStatusMsg");
       try {
-        await apiFetch("/api/telegram/setup-miniapp", {
-          method: "POST",
-          body: JSON.stringify({ bot_token: token, chat_id: chatId })
-        });
-        haptic("success");
-        statusEl.style.color = "#188038";
-        statusEl.textContent = "Tayyor! Telegram botingizga kiring — pastda '🏦 Yagona Bank' tugmasi chiqdi!";
+        await apiFetch("/api/telegram/setup-miniapp", { method: "POST", body: JSON.stringify({ bot_token: token, chat_id: chatId }) });
+        st.style.color = "#16a34a";
+        st.textContent = "Tayyor! Telegram botingizda '🏦 Yagona Bank' tugmasi chiqdi!";
       } catch (err) {
-        haptic("error");
-        statusEl.style.color = "#d93025";
-        statusEl.textContent = err.message;
+        st.style.color = "#dc2626";
+        st.textContent = err.message;
       }
     }
 
-    async function saveSettings() {
+    async function saveProfileSettings() {
       try {
-        const limitVal = parseInt(document.getElementById("transferLimitInput").value, 10);
+        const lim = parseInt(document.getElementById("profTransferLimit").value, 10);
         await apiFetch("/api/settings", {
           method: "POST",
           body: JSON.stringify({
-            guardian_name: document.getElementById("guardianNameInput").value.trim(),
-            guardian_phone: document.getElementById("guardianPhoneInput").value.trim(),
-            guardian_enabled: document.getElementById("guardianToggleInput").checked,
-            transfer_limit: isNaN(limitVal) ? 500000 : limitVal,
-            tg_bot_token: document.getElementById("tgTokenInput").value.trim(),
-            tg_chat_id: document.getElementById("tgChatIdInput").value.trim(),
-            new_pin: document.getElementById("newPinInput").value.trim() || null
+            full_name: document.getElementById("profFullName").value.trim(),
+            guardian_name: document.getElementById("profGuardianName").value.trim(),
+            guardian_phone: document.getElementById("profGuardianPhone").value.trim(),
+            guardian_enabled: document.getElementById("profGuardianEnabled").checked,
+            transfer_limit: isNaN(lim) ? 500000 : lim,
+            tg_bot_token: document.getElementById("profTgToken").value.trim(),
+            tg_chat_id: document.getElementById("profTgChatId").value.trim(),
+            new_pin: document.getElementById("profNewPin").value.trim() || null
           })
         });
-        closeModals();
+        document.getElementById("profNewPin").value = "";
         await loadState();
-        alert("Sozlamalar bazaga saqlandi!");
+        alert("Sozlamalar muvaffaqiyatli saqlandi!");
       } catch (err) {
         alert(err.message);
       }
@@ -988,25 +1215,18 @@
       listEl.innerHTML = "Yuklanmoqda...";
       try {
         const res = await apiFetch("/api/audit-logs");
-        if (res.logs.length === 0) {
-          listEl.innerHTML = "Hozircha yozuvlar yo‘q.";
-          return;
-        }
         listEl.innerHTML = res.logs.map(l => `
           <div class="log-item ${l.level}">
             <strong>${l.event}</strong>: ${l.detail}
-            <div class="log-meta">Vaqt: ${l.created_at} • IP: ${l.ip}</div>
+            <div style="font-size:0.8em; color:#64748b; margin-top:2px;">${l.created_at} • IP: ${l.ip}</div>
           </div>
-        `).join("");
+        `).join("") || "Yozuvlar yo‘q";
       } catch (err) {
         listEl.innerHTML = err.message;
       }
     }
 
-    function openMobileModal() { document.getElementById("mobileModal").classList.add("open"); }
-
     function openVoiceModal() {
-      document.getElementById("voiceStatus").textContent = "Tayyor. Gapiring yoki buyruq tanlang:";
       document.getElementById("voiceHeard").textContent = "";
       document.getElementById("voiceReply").textContent = "";
       document.getElementById("voiceModal").classList.add("open");
@@ -1014,181 +1234,39 @@
 
     function startListening() {
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRec) {
-        document.getElementById("voiceStatus").textContent = "Brauzeringiz mikrofonni qo‘llamaydi. Pastdagi buyruqlardan foydalaning.";
-        return;
-      }
-      const recognition = new SpeechRec();
-      recognition.lang = "uz-UZ";
-      recognition.interimResults = false;
-
-      const micBtn = document.getElementById("micBtn");
-      micBtn.textContent = "Tinglayapman... Gapiring!";
+      if (!SpeechRec) return alert("Brauzer mikrofonni qo'llamaydi.");
+      const rec = new SpeechRec();
+      rec.lang = "uz-UZ";
       document.getElementById("voiceStatus").textContent = "Eshitilmoqda...";
-
-      recognition.onresult = async (event) => {
-        const transcript = event.results[0][0].transcript;
-        await sendVoiceText(transcript);
-      };
-
-      recognition.onerror = (event) => {
-        document.getElementById("voiceStatus").textContent = "Ovoz eshitilmadi (" + event.error + ").";
-      };
-
-      recognition.onend = () => {
-        micBtn.textContent = "Mikrofonni yoqish va gapirish";
-      };
-
-      recognition.start();
-    }
-
-    function sendManualVoice() {
-      const input = document.getElementById("voiceManualInput");
-      const text = input.value.trim();
-      if (!text) return;
-      input.value = "";
-      sendVoiceText(text);
+      rec.onresult = (e) => sendVoiceText(e.results[0][0].transcript);
+      rec.onend = () => { document.getElementById("voiceStatus").textContent = "Tayyor:"; };
+      rec.start();
     }
 
     async function sendVoiceText(text) {
-      document.getElementById("voiceStatus").textContent = "Bajarilmoqda...";
       document.getElementById("voiceHeard").textContent = `Siz: "${text}"`;
-
-      try {
-        const res = await apiFetch("/api/voice-command", {
-          method: "POST",
-          body: JSON.stringify({ text })
-        });
-        document.getElementById("voiceStatus").textContent = "Javob:";
-        document.getElementById("voiceReply").textContent = res.reply;
-        speakText(res.reply, true);
-
-        if (res.action === "refresh") {
-          await loadState();
-        } else if (res.action === "open_transfer") {
-          setTimeout(() => { closeModals(); openTransferModal(); }, 1100);
-        } else if (res.action === "open_order") {
-          setTimeout(() => { closeModals(); openOrderModal(); }, 1100);
-        } else if (res.action === "open_cert") {
-          setTimeout(() => { closeModals(); openCertModal(); }, 1100);
-        } else if (res.action === "easy_mode") {
-          if (!document.body.classList.contains("easy-mode")) toggleMode();
-        }
-      } catch (err) {
-        document.getElementById("voiceReply").textContent = err.message;
+      const res = await apiFetch("/api/voice-command", { method: "POST", body: JSON.stringify({ text }) });
+      document.getElementById("voiceReply").textContent = res.reply;
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(res.reply);
+        u.lang = "uz-UZ";
+        window.speechSynthesis.speak(u);
       }
+      if (res.action === "refresh") await loadState();
+      if (res.action === "tab_transfer") { closeModals(); switchTab("transfer"); }
+      if (res.action === "tab_payments") { closeModals(); switchTab("payments"); }
+      if (res.action === "tab_qr") { closeModals(); switchTab("qr"); }
+      if (res.action === "easy_mode" && !document.body.classList.contains("easy-mode")) toggleEasyMode();
     }
 
-    async function handleCardAction(id, isFrozen) {
-      if (!isFrozen) {
-        if (!confirm("Kartani zudlik bilan muzlatmoqchimisiz?")) return;
-        await apiFetch(`/api/cards/${id}/freeze`, { method: "POST" });
-        haptic("warning");
-        await loadState();
-        speakText("Karta muzlatildi");
-      } else {
-        await startProtectedAction({ action: "unfreeze", card_id: id });
-      }
+    function toggleEasyMode() {
+      const on = document.body.classList.toggle("easy-mode");
+      document.getElementById("easyBtn").textContent = on ? "Oddiy rejim" : "Oson rejim";
     }
 
-    async function startProtectedAction(payload) {
-      const res = await apiFetch("/api/otp/request", {
-        method: "POST",
-        body: JSON.stringify(payload)
-      });
-      if (!res.require_otp) {
-        await loadState();
-        alert("Amal muvaffaqiyatli bajarildi!");
-        return;
-      }
-      showOtpModal(res);
-    }
-
-    async function verifyOtp() {
-      const code = document.getElementById("otpInput").value;
-      try {
-        await apiFetch("/api/otp/verify", {
-          method: "POST",
-          body: JSON.stringify({ code })
-        });
-        haptic("success");
-        closeModals();
-        document.getElementById("smsToast").classList.remove("show");
-        await loadState();
-        speakText("Tasdiqlandi va bajarildi");
-      } catch (err) {
-        haptic("error");
-        document.getElementById("otpError").textContent = err.message;
-      }
-    }
-
-    function toggleMode() {
-      const isEasy = document.body.classList.toggle("easy-mode");
-      document.getElementById("modeToggle").textContent = isEasy ? "Oddiy rejim" : "Oson rejim";
-      if (isEasy) speakText("Oson rejim yoqildi");
-    }
-
-    function openOrderModal() { document.getElementById("orderModal").classList.add("open"); }
-    function openCertModal() {
-      document.getElementById("certResultBox").style.display = "none";
-      document.getElementById("certModal").classList.add("open");
-    }
-    function closeModals() { document.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open")); }
-
-    async function requestOrder() {
-      const bank = document.getElementById("bankSelect").value;
-      const address = document.getElementById("addressInput").value.trim();
-      if (!address) return alert("Iltimos, manzilni kiriting.");
-      closeModals();
-      document.getElementById("addressInput").value = "";
-      await startProtectedAction({ action: "order_card", bank, address });
-    }
-
-    async function downloadPdfCert() {
-      const docType = document.getElementById("certTypeSelect").value;
-      const holderName = document.getElementById("certHolderInput").value.trim() || "Mijoz";
-      const btn = document.getElementById("downloadCertBtn");
-      btn.disabled = true;
-      btn.textContent = "PDF tayyorlanmoqda...";
-
-      try {
-        const res = await fetch("/api/certificates/generate", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Token": authToken
-          },
-          body: JSON.stringify({ doc_type: docType, holder_name: holderName })
-        });
-
-        if (res.status === 401) {
-          forceLock("Sessiya tugadi. Qayta kiring.");
-          return;
-        }
-        if (!res.ok) throw new Error("PDF yaratishda xatolik");
-
-        const certId = res.headers.get("X-Cert-Id");
-        const blob = await res.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${certId || "malumotnoma"}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-
-        const resBox = document.getElementById("certResultBox");
-        const link = document.getElementById("certVerifyLink");
-        link.href = `/verify/${certId}`;
-        link.textContent = `Tekshirish (${certId})`;
-        resBox.style.display = "block";
-        speakText("Elektron ma'lumotnoma yuklab olindi");
-      } catch (err) {
-        alert(err.message);
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "PDF va QR-kod yaratish";
-      }
+    function closeModals() {
+      document.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open"));
     }
   </script>
 </body>
