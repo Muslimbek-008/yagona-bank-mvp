@@ -3,11 +3,13 @@ import html
 import io
 import json
 import os
+import re
 import secrets
 import socket
 import sqlite3
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
@@ -20,7 +22,7 @@ from fpdf import FPDF
 from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
-app = FastAPI(title="Yagona Bank — Mobile FinTech Platform")
+app = FastAPI(title="Yagona Bank — AI FinTech Platform")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "bank.db")
@@ -49,7 +51,7 @@ async def security_middleware(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         now = time.time()
         recent = [t for t in ip_requests[client_ip] if now - t < 60.0]
-        if len(recent) >= 45:
+        if len(recent) >= 60:
             return Response(
                 content=json.dumps({"detail": "Juda ko'p so'rov yuborildi. 1 daqiqa kuting."}),
                 status_code=429,
@@ -137,6 +139,21 @@ def format_balance(amount: int) -> str:
     return f"{amount:,}".replace(",", " ") + " so'm"
 
 
+def calculate_transfer_economics(amount: int) -> tuple[int, int]:
+    # 100 000 so'mgacha komissiya 0%, undan yuqorisiga 0.5%; keshbek 0.2%
+    fee = 0 if amount <= 100_000 else round(amount * 0.005)
+    cashback = max(100, round(amount * 0.002)) if amount >= 10_000 else 0
+    return fee, cashback
+
+
+def calculate_payment_economics(category: str, amount: int) -> tuple[int, int]:
+    # Kommunal to'lovlar: 0% komissiya, 2% keshbek; Mobil/Internet: 0% komissiya, 1.5% keshbek
+    fee = 0
+    rate = 0.02 if category in ("electric", "gas", "water") else 0.015
+    cashback = round(amount * rate)
+    return fee, cashback
+
+
 def clean_latin(text: str) -> str:
     replacements = {
         "‘": "'",
@@ -217,9 +234,15 @@ def init_db():
                 tg_bot_token TEXT NOT NULL DEFAULT '',
                 tg_chat_id TEXT NOT NULL DEFAULT '',
                 transfer_limit INTEGER NOT NULL DEFAULT 500000,
+                cashback_balance INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
         """)
+        try:
+            conn.execute("ALTER TABLE users ADD COLUMN cashback_balance INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS user_cards (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -280,8 +303,8 @@ def init_db():
             now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
             salt = "demo_salt_2026"
             cur = conn.execute(
-                """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, 1, 500000, ?)""",
+                """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, cashback_balance, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, 1, 500000, 14500, ?)""",
                 (
                     "+998 90 123-45-67",
                     "Abdusalomov Muslimbek",
@@ -375,6 +398,10 @@ class TopupReq(BaseModel):
     amount: int
 
 
+class RedeemCashbackReq(BaseModel):
+    card_id: int
+
+
 class TransferReq(BaseModel):
     from_card_id: int
     to_card: str
@@ -429,7 +456,7 @@ class CertReq(BaseModel):
     holder_name: str
 
 
-# --- PWA va Frontend endpointlari ---
+# --- PWA, Uzbek TTS va Frontend ---
 
 def render_app_icon(size: int) -> bytes:
     img = Image.new("RGBA", (size, size), (26, 115, 232, 255))
@@ -467,10 +494,10 @@ def get_manifest():
         content={
             "name": "Yagona Bank — Raqamli Bank",
             "short_name": "Yagona Bank",
-            "description": "Keksalar va oilalar uchun himoyalangan raqamli bank ilovasi",
+            "description": "Keksalar va oilalar uchun AI ovozli himoyalangan raqamli bank",
             "start_url": "/",
             "display": "standalone",
-            "background_color": "#f4f6f9",
+            "background_color": "#f1f5f9",
             "theme_color": "#1a73e8",
             "orientation": "portrait",
             "icons": [
@@ -484,30 +511,43 @@ def get_manifest():
 @app.get("/sw.js")
 def get_service_worker():
     sw_code = """
-    const CACHE_NAME = 'yagona-bank-v2';
-    self.addEventListener('install', (e) => {
-      self.skipWaiting();
-    });
-    self.addEventListener('activate', (e) => {
-      e.waitUntil(clients.claim());
-    });
+    self.addEventListener('install', (e) => { self.skipWaiting(); });
+    self.addEventListener('activate', (e) => { e.waitUntil(clients.claim()); });
     self.addEventListener('fetch', (e) => {
       if (e.request.method !== 'GET') return;
-      e.respondWith(
-        fetch(e.request).catch(() => caches.match(e.request))
-      );
+      e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
     });
     """
     return Response(content=sw_code, media_type="application/javascript")
 
 
+@app.get("/api/tts")
+def uzbek_tts_audio(text: str):
+    clean = " ".join(text.strip().split())[:220]
+    if not clean:
+        raise HTTPException(status_code=400, detail="Matn bo'sh")
+
+    encoded = urllib.parse.quote(clean)
+    url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=uz&client=tw-ob&q={encoded}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://translate.google.com/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            audio_bytes = resp.read()
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"TTS xizmati vaqtincha band: {str(e)}")
+
+
 @app.get("/")
 def serve_frontend():
     if not os.path.exists(INDEX_PATH):
-        return HTMLResponse(
-            content="<h3>Serverda index.html topilmadi.</h3>",
-            status_code=500,
-        )
+        return HTMLResponse(content="<h3>Serverda index.html topilmadi.</h3>", status_code=500)
     return FileResponse(INDEX_PATH)
 
 
@@ -540,13 +580,12 @@ def register_user(data: RegisterReq, request: Request):
             raise HTTPException(status_code=400, detail="Bu telefon raqami allaqachon ro'yxatdan o'tgan. Kirish oynasidan kiring.")
 
         cur = conn.execute(
-            """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, created_at)
-               VALUES (?, ?, ?, ?, 'Yaqin qarindosh', '', 1, 500000, ?)""",
+            """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, cashback_balance, created_at)
+               VALUES (?, ?, ?, ?, 'Yaqin qarindosh', '', 1, 500000, 5000, ?)""",
             (phone, full_name, salt, pin_h, now_str),
         )
         uid = cur.lastrowid
 
-        # Yangi foydalanuvchiga 1 ta boshlang'ich virtual karta yaratish
         rand_mid = f"{secrets.randbelow(8999)+1000}{secrets.randbelow(8999)+1000}"
         card_digits = f"9860{rand_mid}2026"
         conn.execute(
@@ -556,7 +595,7 @@ def register_user(data: RegisterReq, request: Request):
         )
         conn.execute(
             """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'in', 'bonus', 'Yangi mijoz bonusi', 'Yagona Virtual (Humo)', 250000, ?)""",
+               VALUES (?, 'in', 'bonus', 'Yangi mijoz bonusi + 5 000 keshbek', 'Yagona Virtual (Humo)', 250000, ?)""",
             (uid, now_str),
         )
 
@@ -567,7 +606,7 @@ def register_user(data: RegisterReq, request: Request):
         "ua_hash": ua_fingerprint(request),
     }
     log_audit(uid, "Yangi akkaunt ochildi", f"{full_name} ({phone})", client_ip, "success")
-    return {"ok": True, "token": token}
+    return {"ok": True, "token": token, "phone": phone, "full_name": full_name}
 
 
 @app.post("/api/login")
@@ -605,7 +644,7 @@ def login_user(data: LoginReq, request: Request):
         "ua_hash": ua_fingerprint(request),
     }
     log_audit(user["id"], "Tizimga kirildi", f"{user['phone']} muvaffaqiyatli kirdi", client_ip, "success")
-    return {"ok": True, "token": token}
+    return {"ok": True, "token": token, "phone": user["phone"], "full_name": user["full_name"]}
 
 
 @app.post("/api/logout")
@@ -617,7 +656,7 @@ def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     return {"ok": True}
 
 
-# --- Foydalanuvchi holati va Kartalar ---
+# --- Foydalanuvchi holati, Kartalar va Keshbek ---
 
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
@@ -643,6 +682,7 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
             "tg_chat_id": u["tg_chat_id"],
             "tg_connected": tg_connected,
             "transfer_limit": u["transfer_limit"],
+            "cashback_balance": u["cashback_balance"],
         },
         "total_balance": total_balance,
         "cards": cards,
@@ -650,6 +690,36 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         "orders": orders,
         "mobile_url": get_public_base_url(request),
     }
+
+
+@app.post("/api/cashback/redeem")
+def redeem_cashback(data: RedeemCashbackReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+
+    with get_db() as conn:
+        u = conn.execute("SELECT cashback_balance FROM users WHERE id = ?", (uid,)).fetchone()
+        cb = u["cashback_balance"] if u else 0
+        if cb < 1000:
+            raise HTTPException(status_code=400, detail="Keshbekni o'tkazish uchun kamida 1 000 so'm yig'ilishi kerak")
+
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Karta topilmadi")
+        if c["frozen"]:
+            raise HTTPException(status_code=400, detail="Muzlatilgan kartaga keshbek o'tkazib bo'lmaydi")
+
+        conn.execute("UPDATE users SET cashback_balance = 0 WHERE id = ?", (uid,))
+        conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (cb, data.card_id))
+        conn.execute(
+            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+               VALUES (?, 'in', 'cashback', 'Jamg''arilgan keshbek o''tkazildi', ?, ?, ?)""",
+            (uid, c["bank"], cb, now_str),
+        )
+
+    log_audit(uid, "Keshbek kartaga o'tkazildi", f"+{format_balance(cb)} -> {c['bank']}", client_ip, "success")
+    return {"ok": True, "redeemed": cb}
 
 
 @app.post("/api/cards/add")
@@ -750,12 +820,13 @@ def delete_card(card_id: int, request: Request, x_token: Optional[str] = Header(
     return {"ok": True}
 
 
-# --- O'tkazmalar (P2P) va To'lovlar (Kommunal / Mobil) ---
+# --- O'tkazmalar (P2P) va To'lovlar (Komissiya + Keshbek) ---
 
 def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, client_ip: str):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     masked_to = format_card_mask(to_card)
-    amount_fmt = format_balance(amount)
+    fee, cashback = calculate_transfer_economics(amount)
+    total_debit = amount + fee
 
     with get_db() as conn:
         sender_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
@@ -764,18 +835,25 @@ def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, 
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Muzlatilgan kartadan pul o'tkazib bo'lmaydi")
-        if amount > c["balance"]:
-            raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
+        if total_debit > c["balance"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Mablag' yetarli emas (Summa + komissiya: {format_balance(total_debit)})",
+            )
 
-        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (amount, from_card_id))
+        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
+        if cashback > 0:
+            conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
 
-        # Agar qabul qiluvchi karta ham tizimdagi foydalanuvchiga tegishli bo'lsa, uning hisobiga o'tkazamiz
         recipient_card = conn.execute("SELECT * FROM user_cards WHERE card_digits = ?", (to_card,)).fetchone()
-        title_out = f"O'tkazma ({masked_to})"
+        fee_note = f" • Komissiya: {format_balance(fee)}" if fee > 0 else " • 0% komissiya"
+        cb_note = f" (+{format_balance(cashback)} keshbek)" if cashback > 0 else ""
+        title_out = f"O'tkazma ({masked_to}){fee_note}{cb_note}"
+
         if recipient_card:
             rec_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (recipient_card["user_id"],)).fetchone()
             rec_name = rec_user["full_name"] if rec_user else "Mijoz"
-            title_out = f"O'tkazma: {rec_name} ({masked_to})"
+            title_out = f"O'tkazma: {rec_name} ({masked_to}){fee_note}{cb_note}"
             conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (amount, recipient_card["id"]))
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
@@ -792,14 +870,20 @@ def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, 
         conn.execute(
             """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
-            (uid, title_out, c["bank"], amount, now_str),
+            (uid, title_out, c["bank"], total_debit, now_str),
         )
 
-    log_audit(uid, "P2P o'tkazma bajarildi", f"{c['bank']} -> {masked_to}: {amount_fmt}", client_ip, "success")
+    log_audit(
+        uid,
+        "P2P o'tkazma bajarildi",
+        f"{c['bank']} -> {masked_to}: {format_balance(amount)} (Komissiya: {format_balance(fee)}, Keshbek: +{format_balance(cashback)})",
+        client_ip,
+        "success",
+    )
     notify_user_tg(
         uid,
         "💸 YAGONA BANK — O'TKAZMA KVITANSIYASI",
-        f"Kartadan: {c['bank']}\nQabul qiluvchi: {masked_to}\nSumma: {amount_fmt}",
+        f"Kartadan: {c['bank']}\nQabul qiluvchi: {masked_to}\nSumma: {format_balance(amount)}\nKomissiya: {format_balance(fee)}\nKeshbek: +{format_balance(cashback)}",
     )
 
 
@@ -807,7 +891,8 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     safe_prov = sanitize_text(provider, 50)
     safe_acc = sanitize_text(account, 40)
-    amount_fmt = format_balance(amount)
+    fee, cashback = calculate_payment_economics(category, amount)
+    total_debit = amount + fee
 
     with get_db() as conn:
         c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
@@ -815,21 +900,31 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Muzlatilgan kartadan to'lov qilib bo'lmaydi")
-        if amount > c["balance"]:
+        if total_debit > c["balance"]:
             raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
 
-        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (amount, from_card_id))
+        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
+        if cashback > 0:
+            conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
+
+        cb_note = f" • +{format_balance(cashback)} keshbek" if cashback > 0 else ""
         conn.execute(
             """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                VALUES (?, 'out', ?, ?, ?, ?, ?)""",
-            (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc})", c["bank"], amount, now_str),
+            (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc}){cb_note}", c["bank"], total_debit, now_str),
         )
 
-    log_audit(uid, "To'lov bajarildi", f"{safe_prov} [{safe_acc}]: {amount_fmt}", client_ip, "success")
+    log_audit(
+        uid,
+        "To'lov bajarildi",
+        f"{safe_prov} [{safe_acc}]: {format_balance(amount)} (Keshbek: +{format_balance(cashback)})",
+        client_ip,
+        "success",
+    )
     notify_user_tg(
         uid,
         "🧾 YAGONA BANK — TO'LOV KVITANSIYASI",
-        f"Xizmat: {safe_prov}\nHisob raqam: {safe_acc}\nSumma: {amount_fmt}\nKartadan: {c['bank']}",
+        f"Xizmat: {safe_prov}\nHisob raqam: {safe_acc}\nSumma: {format_balance(amount)}\nKomissiya: {format_balance(fee)}\nKeshbek: +{format_balance(cashback)}",
     )
 
 
@@ -879,14 +974,20 @@ def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str
     if data.amount < 1000:
         raise HTTPException(status_code=400, detail="Minimal o'tkazma summasi: 1 000 so'm")
 
+    fee, cashback = calculate_transfer_economics(data.amount)
+    total_debit = data.amount + fee
+
     with get_db() as conn:
         c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.from_card_id, uid)).fetchone()
         if not c:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Bu karta muzlatilgan! Avval kartani faollashtiring.")
-        if data.amount > c["balance"]:
-            raise HTTPException(status_code=400, detail=f"Mablag' yetarli emas (Balans: {format_balance(c['balance'])})")
+        if total_debit > c["balance"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Mablag' yetarli emas (Jami: {format_balance(total_debit)}, Balans: {format_balance(c['balance'])})",
+            )
         u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
     masked_to = format_card_mask(clean_to)
@@ -903,7 +1004,7 @@ def initiate_transfer(data: TransferReq, request: Request, x_token: Optional[str
         return create_user_otp(uid, reason, payload, client_ip, u)
 
     execute_transfer_db(uid, data.from_card_id, clean_to, data.amount, client_ip)
-    return {"require_otp": False}
+    return {"require_otp": False, "fee": fee, "cashback": cashback}
 
 
 @app.post("/api/pay")
@@ -916,13 +1017,15 @@ def initiate_payment(data: PayReq, request: Request, x_token: Optional[str] = He
     if data.amount < 1000:
         raise HTTPException(status_code=400, detail="Minimal to'lov summasi: 1 000 so'm")
 
+    fee, cashback = calculate_payment_economics(data.category, data.amount)
+
     with get_db() as conn:
         c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.from_card_id, uid)).fetchone()
         if not c:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         if c["frozen"]:
             raise HTTPException(status_code=400, detail="Bu karta muzlatilgan!")
-        if data.amount > c["balance"]:
+        if data.amount + fee > c["balance"]:
             raise HTTPException(status_code=400, detail=f"Mablag' yetarli emas (Balans: {format_balance(c['balance'])})")
         u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
 
@@ -939,7 +1042,7 @@ def initiate_payment(data: PayReq, request: Request, x_token: Optional[str] = He
         return create_user_otp(uid, reason, payload, client_ip, u)
 
     execute_payment_db(uid, data.from_card_id, data.category, data.provider, data.account, data.amount, client_ip)
-    return {"require_otp": False}
+    return {"require_otp": False, "fee": fee, "cashback": cashback}
 
 
 @app.post("/api/otp/request")
@@ -1179,31 +1282,56 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
     return {"ok": True}
 
 
-# --- Ovozli AI-Bankir, Audit va QR-kodli PDF ---
+# --- Aqlli Ovozli AI-Bankir (NLU), Audit va QR-kodli PDF ---
+
+def extract_uzbek_amount(text: str) -> Optional[int]:
+    m_mln = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:million|mln)", text)
+    if m_mln:
+        return int(float(m_mln.group(1).replace(",", ".")) * 1_000_000)
+    m_ming = re.search(r"(\d+(?:[.,]\d+)?)\s*ming", text)
+    if m_ming:
+        return int(float(m_ming.group(1).replace(",", ".")) * 1_000)
+    nums = [int(n) for n in re.findall(r"\b\d{4,9}\b", text.replace(" ", ""))]
+    return nums[0] if nums else None
+
 
 @app.post("/api/voice-command")
 def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
     client_ip = get_client_ip(request)
-    text = data.text.lower().strip()
+    raw = data.text.strip()
+    text = raw.lower()
+    compact_digits = re.sub(r"\s+", "", text)
 
+    # 1. Tungi / Kunduzgi rejim
+    if any(w in text for w in ["tungi", "qora fon", "qorong'i", "qorongi", "dark"]):
+        return {"action": "theme_dark", "reply": "Tungi rejim yoqildi."}
+    if any(w in text for w in ["kunduzgi", "oq fon", "yorug'", "yorug", "light"]):
+        return {"action": "theme_light", "reply": "Kunduzgi rejim yoqildi."}
+
+    # 2. Keshbek tekshirish
+    if any(w in text for w in ["keshbek", "cashback", "bonus"]):
+        with get_db() as conn:
+            u = conn.execute("SELECT cashback_balance FROM users WHERE id = ?", (uid,)).fetchone()
+        cb = u["cashback_balance"] if u else 0
+        return {
+            "action": "speak",
+            "reply": f"Sizda jami {format_balance(cb)} keshbek yig'ilgan. Uni asosiy ekrandan kartangizga o'tkazib olishingiz mumkin.",
+        }
+
+    # 3. Balans va pensiya
     if any(w in text for w in ["balans", "pensiya", "qancha", "hisob", "mablag", "pulim"]):
         with get_db() as conn:
             cards = conn.execute("SELECT bank, balance, frozen FROM user_cards WHERE user_id = ?", (uid,)).fetchall()
         if not cards:
             return {"action": "speak", "reply": "Sizda hali ulangan bank kartalari yo'q."}
         details = [
-            f"{c['bank']}: {format_balance(c['balance'])}" + (" (muzlatilgan)" if c["frozen"] else "")
+            f"{c['bank']} kartasida {format_balance(c['balance'])}" + (" (muzlatilgan)" if c["frozen"] else "")
             for c in cards
         ]
         return {"action": "speak", "reply": "Hisobingiz holati: " + ". ".join(details) + "."}
 
-    if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod"]):
-        return {"action": "tab_transfer", "reply": "O'tkazmalar bo'limi ochildi."}
-
-    if any(w in text for w in ["to'lov", "tolov", "svet", "elektr", "gaz", "suv", "paynet", "telefon"]):
-        return {"action": "tab_payments", "reply": "To'lovlar bo'limi ochildi."}
-
+    # 4. SOS karta muzlatish
     if any(w in text for w in ["muzlat", "blok", "yo'qol", "yoqol", "yop"]):
         with get_db() as conn:
             cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ?", (uid,)).fetchall()]
@@ -1216,6 +1344,49 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         notify_user_tg(uid, "🚨 YAGONA BANK — SOS OGOHLANTIRISH!", f"Karta ovozli buyruq orqali muzlatildi: {target['bank']}")
         return {"action": "refresh", "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!"}
 
+    # 5. Pul o'tkazmasi (karta va summani ham ajratib oladi)
+    if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod"]):
+        card_match = re.search(r"\d{16}", compact_digits)
+        amount = extract_uzbek_amount(text)
+        to_card = card_match.group(0) if card_match else ""
+        msg = "O'tkazmalar bo'limi ochildi."
+        if to_card and amount:
+            msg = f"{format_card_mask(to_card)} kartasiga {format_balance(amount)} o'tkazish tayyorlandi. Tasdiqlash tugmasini bosing."
+        elif amount:
+            msg = f"{format_balance(amount)} o'tkazish uchun qabul qiluvchi karta raqamini kiriting."
+        return {
+            "action": "fill_transfer",
+            "params": {"to_card": to_card, "amount": amount or ""},
+            "reply": msg,
+        }
+
+    # 6. To'lovlar (Mobil, Elektr, Gaz, Internet)
+    if any(w in text for w in ["to'lov", "tolov", "to'la", "tola", "tashla", "svet", "elektr", "gaz", "beeline", "ucell", "uzmobile", "mobiuz", "internet"]):
+        cat = "mobile"
+        prov = "Uzmobile"
+        if any(w in text for w in ["svet", "elektr"]):
+            cat, prov = "electric", "Hududiy elektr tarmoqlari"
+        elif "gaz" in text:
+            cat, prov = "gas", "Hududgazta'minot"
+        elif "internet" in text:
+            cat, prov = "internet", "Uzonline"
+        elif "beeline" in text or "bilayn" in text:
+            cat, prov = "mobile", "Beeline"
+        elif "ucell" in text or "yusel" in text:
+            cat, prov = "mobile", "Ucell"
+        elif "mobiuz" in text:
+            cat, prov = "mobile", "Mobiuz"
+
+        phone_match = re.search(r"(?:998)?(9\d{8}|88\d{7}|33\d{7}|77\d{7})", compact_digits)
+        account = phone_match.group(0) if phone_match else ""
+        amount = extract_uzbek_amount(text)
+        return {
+            "action": "fill_payment",
+            "params": {"category": cat, "provider": prov, "account": account, "amount": amount or ""},
+            "reply": f"{prov} uchun to'lov oynasi ochildi. Ma'lumotlarni tekshirib tasdiqlang.",
+        }
+
+    # 7. Hujjat / QR / Oson rejim
     if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "qr"]):
         return {"action": "tab_qr", "reply": "QR va Elektron ma'lumotnomalar bo'limi ochildi."}
 
@@ -1224,7 +1395,7 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
 
     return {
         "action": "speak",
-        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', 'Pul o'tkazish', 'To'lovlar' yoki 'Kartamni muzlat' deb ayting.",
+        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', 'Keshbekim qancha', '50 ming so'm o'tkazish', 'Tungi rejim' yoki 'Kartamni muzlat' deb ayting.",
     }
 
 
