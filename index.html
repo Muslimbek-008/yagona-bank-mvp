@@ -66,7 +66,6 @@
       gap: 14px;
     }
 
-    /* Toast bildirishnoma */
     .sms-toast {
       position: fixed;
       top: -150px;
@@ -88,7 +87,7 @@
     .sms-toast.show { top: 14px; }
     .sms-toast strong { color: #38bdf8; display: block; margin-bottom: 4px; }
 
-    /* Auth (Oddiy Kirish / Bir martalik Ro'yxatdan o'tish) */
+    /* Auth Screen */
     .auth-screen {
       position: fixed;
       inset: 0;
@@ -285,16 +284,35 @@
     .theme-dark { background: linear-gradient(135deg, #1e293b, #334155); }
     .bank-card.frozen { background: linear-gradient(135deg, #991b1b, #dc2626) !important; }
 
-    .card-row { display: flex; justify-content: space-between; align-items: center; }
+    .card-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     .card-bal { font-size: 1.38em; font-weight: 800; }
-    .card-digits { font-family: monospace; font-size: 0.95em; letter-spacing: 1.5px; opacity: 0.92; }
+    .card-digits-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.16);
+      padding: 7px 10px;
+      border-radius: 10px;
+    }
+    .card-digits { font-family: monospace; font-size: 0.94em; letter-spacing: 1px; }
+    .eye-btn {
+      background: rgba(255,255,255,0.22);
+      border: none;
+      color: #fff;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 0.78em;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
     .card-actions { display: flex; gap: 8px; margin-top: 2px; }
     .card-mini-btn {
       flex: 1;
       padding: 8px;
       border-radius: 10px;
       border: none;
-      background: rgba(255,255,255,0.2);
+      background: rgba(255,255,255,0.22);
       color: #fff;
       font-weight: 700;
       font-size: 0.8em;
@@ -324,7 +342,6 @@
     }
     .tx-item:last-child { border-bottom: none; padding-bottom: 0; }
 
-    /* Live Fee & Cashback Calculator Box */
     .econ-box {
       background: var(--surface-alt);
       border: 1.5px dashed var(--primary);
@@ -370,7 +387,7 @@
       cursor: pointer;
     }
 
-    /* Floating Voice AI Button (Only visible after login) */
+    /* Floating Voice AI Button */
     .floating-ai-btn {
       position: fixed;
       bottom: 76px;
@@ -477,12 +494,15 @@
 </head>
 <body>
 
+  <!-- O'zbekcha ovozli AI uchun doimiy audio pleyer -->
+  <audio id="uzTtsPlayer" preload="none"></audio>
+
   <div class="sms-toast" id="smsToast">
     <strong>Sinov xabarnomasi (Telegram ulanmagan):</strong>
     <span id="smsText"></span>
   </div>
 
-  <!-- Oddiy Kirish Ekrani (Ro'yxatdan o'tgandan so'ng Reg tab yashiriladi) -->
+  <!-- Oddiy Kirish Ekrani -->
   <div class="auth-screen" id="authScreen">
     <div class="auth-card">
       <div class="auth-logo">
@@ -557,11 +577,8 @@
         </div>
         <div class="balance-amount" id="totalBalanceText">0 so‘m</div>
 
-        <!-- Keshbek hamyoni -->
         <div class="cashback-bar">
-          <div>
-            🎁 Keshbek: <strong id="cashbackBalanceText">0 so‘m</strong>
-          </div>
+          <div>🎁 Keshbek: <strong id="cashbackBalanceText">0 so‘m</strong></div>
           <button class="cb-redeem-btn" onclick="redeemCashback()">Kartaga o‘tkazish</button>
         </div>
 
@@ -608,8 +625,7 @@
           <button type="button" class="chip" onclick="setTxAmount(600000)">600 000 (2FA)</button>
         </div>
 
-        <!-- Jonli komissiya va keshbek kalkulyatori -->
-        <div class="econ-box" id="txEconBox">
+        <div class="econ-box">
           <div class="econ-row"><span>Komissiya (100 minggacha 0%):</span><strong id="txFeeText">0 so‘m</strong></div>
           <div class="econ-row"><span>Kartadan yechiladi:</span><strong id="txTotalText">0 so‘m</strong></div>
           <div class="econ-row" style="color: var(--success);"><span>🎁 Sizga keshbek (0.2%):</span><strong id="txCbText">+0 so‘m</strong></div>
@@ -652,7 +668,6 @@
         <label style="font-size: 0.82em; font-weight: 700;">To‘lov summasi (so‘m):</label>
         <input type="number" id="payAmount" placeholder="Masalan: 30000" oninput="updatePayPreview()" />
 
-        <!-- Jonli komissiya va keshbek kalkulyatori -->
         <div class="econ-box">
           <div class="econ-row"><span>Xizmat komissiyasi:</span><strong style="color: var(--success);">0 so‘m (0%)</strong></div>
           <div class="econ-row" style="color: var(--success);"><span>🎁 Sizga keshbek (<span id="payCbRateText">1.5%</span>):</span><strong id="payCbText">+0 so‘m</strong></div>
@@ -698,10 +713,10 @@
       </div>
     </div>
 
-    <!-- 5. PROFIL, XAVFSIZLIK VA APK BO'LIMI -->
+    <!-- 5. PROFIL VA TELEGRAM 2FA BO'LIMI -->
     <div class="tab-view" id="view-profile">
       <div class="panel">
-        <div class="section-title">🛡️ Oila nazorati (2FA) va Telegram Mini App</div>
+        <div class="section-title">🛡️ Oila nazorati (2FA) va Telegram</div>
         <label style="font-size: 0.8em; font-weight: 700;">F.I.Sh.:</label>
         <input type="text" id="profFullName" />
         <label style="font-size: 0.8em; font-weight: 700;">Vasiy (Oila a'zosi) ismi va telefoni:</label>
@@ -714,19 +729,33 @@
         <label style="font-size: 0.8em; font-weight: 700;">2FA talab qilinadigan limit (so‘m):</label>
         <input type="number" id="profTransferLimit" />
 
+        <!-- Oddiy foydalanuvchi uchun 1-bosishda Telegram ulash -->
         <div class="tg-box">
-          <strong style="color: var(--primary);">Telegram Bot & Mini App integratsiyasi:</strong>
-          <input type="text" id="profTgToken" placeholder="Bot Token (@BotFather dan)" />
+          <strong style="color: var(--primary);">✈️ Telegram 2FA bildirishnomalari:</strong>
+          <p style="font-size: 0.84em; color: var(--muted);">
+            Foydalanuvchidan hech qanday API token talab qilinmaydi — ilova markaziy rasmiy bot orqali ishlaydi.
+          </p>
+          <button type="button" class="btn btn-tg btn-sm" id="linkSelfTgBtn" style="display:none; width:100%;" onclick="linkMyTelegramSelf()">
+            ⚡ Shu Telegram hisobimni 1 bosishda ulash
+          </button>
           <div style="display: flex; gap: 6px;">
-            <input type="text" id="profTgChatId" placeholder="Vasiy Chat ID" />
-            <button type="button" class="btn btn-tg btn-sm" onclick="detectTelegramChat()">Chat ID topish</button>
+            <input type="text" id="profTgChatId" placeholder="Telegram Chat ID" />
+            <button type="button" class="btn btn-outline btn-sm" onclick="detectTelegramChat()">Avto-aniqlash</button>
           </div>
           <button type="button" class="btn btn-outline btn-sm" style="width: 100%;" onclick="testTelegramMsg()">
-            1. Telegramga test xabar yuborish
+            Telegramga test 2FA xabar yuborish
           </button>
-          <button type="button" class="btn btn-tg btn-sm" style="width: 100%;" onclick="setupTelegramMiniApp()">
-            2. 📲 Telegramda Mini App tugmasini chiqarish
-          </button>
+
+          <!-- Dasturchi (Admin) uchun markaziy bot sozlamasi -->
+          <details style="margin-top: 4px;">
+            <summary style="font-size: 0.8em; color: var(--muted); cursor: pointer;">⚙️ Admin: Markaziy Bot Token sozlamasi</summary>
+            <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px;">
+              <input type="text" id="profTgToken" placeholder="Markaziy Bot Token (@BotFather dan)" />
+              <button type="button" class="btn btn-tg btn-sm" style="width: 100%;" onclick="setupTelegramMiniApp()">
+                📲 Telegramda Mini App menyusini o‘rnatish
+              </button>
+            </div>
+          </details>
           <div id="tgStatusMsg" style="font-size: 0.84em;"></div>
         </div>
 
@@ -735,13 +764,13 @@
       </div>
 
       <div class="panel">
-        <div class="section-title">📲 Android (.apk) va Kiberxavfsizlik</div>
-        <button class="btn btn-outline" onclick="openAuditModal()">Xavfsizlik Audit Jurnalini ko‘rish</button>
+        <div class="section-title">🔒 Xavfsizlik Audit Jurnali</div>
+        <button class="btn btn-outline" onclick="openAuditModal()">Kirishlar va amallar jurnalini ko‘rish</button>
       </div>
     </div>
   </div>
 
-  <!-- Suzib yuruvchi Ovozli AI-Bankir tugmasi (Faqat kirgandan keyin ko'rinadi) -->
+  <!-- Suzib yuruvchi Ovozli AI-Bankir tugmasi -->
   <button class="floating-ai-btn hidden" id="floatingAiBtn" onclick="openVoiceModal()">
     🎙️ AI Bankir
   </button>
@@ -754,6 +783,32 @@
     <button class="nav-btn" id="nav-qr" onclick="switchTab('qr')"><span class="nav-ico">📄</span>Hujjat/QR</button>
     <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
   </nav>
+
+  <!-- Karta hisobini to'ldirish modali (Real kartadan kartaga + Sinov) -->
+  <div class="modal-backdrop" id="topupModal">
+    <div class="modal">
+      <h3>💳 Karta hisobini to‘ldirish</h3>
+      <p style="font-size: 0.85em; color: var(--muted);">
+        Qabul qiluvchi karta: <strong id="topupTargetName" style="color: var(--text);"></strong>
+      </p>
+
+      <label style="font-size: 0.82em; font-weight: 700;">To‘ldirish manbasi:</label>
+      <select id="topupSourceSelect"></select>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Summa (so‘m):</label>
+      <input type="number" id="topupAmountInput" value="200000" />
+
+      <div class="chip-row">
+        <button type="button" class="chip" onclick="document.getElementById('topupAmountInput').value=100000">100 000</button>
+        <button type="button" class="chip" onclick="document.getElementById('topupAmountInput').value=300000">300 000</button>
+        <button type="button" class="chip" onclick="document.getElementById('topupAmountInput').value=500000">500 000</button>
+      </div>
+
+      <div class="error-text" id="topupError"></div>
+      <button class="btn btn-success" onclick="submitTopupModal()">Hisobni to‘ldirish</button>
+      <button class="btn" style="background:var(--chip-bg); color:var(--text);" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
 
   <!-- Karta qo'shish modali -->
   <div class="modal-backdrop" id="addCardModal">
@@ -807,6 +862,9 @@
         <div id="voiceStatus" style="color: #8b5cf6; font-weight: 700;">Tayyor. O‘zbek tilida buyruq bering:</div>
         <div id="voiceHeard" style="font-style: italic; margin: 4px 0;"></div>
         <div id="voiceReply" style="font-weight: 700;"></div>
+        <button type="button" id="replayVoiceBtn" class="btn btn-outline btn-sm" style="display:none; margin-top:8px;" onclick="replayLastUzbek()">
+          🔊 O‘zbekcha ovozni qayta eshitish
+        </button>
       </div>
       <div class="chip-row">
         <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
@@ -837,13 +895,15 @@
     let authToken = null;
     let state = { user: {}, total_balance: 0, cards: [], transactions: [], orders: [] };
     let currentPayCategory = "mobile";
-    let currentAudio = null;
+    let revealedCardIds = new Set();
+    let topupTargetCardId = null;
+    let lastSpokenUzbek = "";
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
-    // 1. Tungi / Kunduzgi rejimni tiklash
+    // Tungi / Kunduzgi rejim
     function applySavedTheme() {
       const savedTheme = localStorage.getItem("yb_theme") || "light";
       document.body.setAttribute("data-theme", savedTheme);
@@ -859,7 +919,7 @@
       document.getElementById("themeBtn").textContent = next === "dark" ? "☀️" : "🌙";
     }
 
-    // 2. Ro'yxatdan o'tgan foydalanuvchi uchun kirish ekranini soddalashtirish
+    // Kirish oynasida ro'yxatdan o'tgan foydalanuvchi uchun Reg qismini yashirish
     function initAuthScreenState() {
       const isRegistered = localStorage.getItem("yb_registered") === "true";
       const savedPhone = localStorage.getItem("yb_saved_phone");
@@ -899,7 +959,7 @@
       submitLogin();
     }
 
-    // 3. Haqiqiy O'zbekcha TTS (Server /api/tts + fallback)
+    // Haqiqiy O'zbekcha Neural TTS (edge-tts /api/tts orqali)
     function numberToUzbekWords(num) {
       if (num === 0) return "nol";
       const ones = ["", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz"];
@@ -928,48 +988,39 @@
         return isNaN(val) ? m : " " + numberToUzbekWords(val) + " ";
       }).replace(/\s+/g, " ").trim();
 
-      if (currentAudio) {
-        currentAudio.pause();
-        currentAudio = null;
-      }
-      if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
+      lastSpokenUzbek = spoken;
+      const replayBtn = document.getElementById("replayVoiceBtn");
+      if (replayBtn) replayBtn.style.display = "inline-block";
 
-      // Avval serverdagi o'zbekcha TTS audio oqimini sinaymiz
-      const audio = new Audio(`/api/tts?text=${encodeURIComponent(spoken)}`);
-      currentAudio = audio;
-      audio.play().catch(() => {
-        // Offline bo'lsa, turk/o'zbek fonetikasiga moslangan Web Speech ishlatiladi (inglizcha o'qimasligi uchun)
-        if ("speechSynthesis" in window) {
-          const phonetic = spoken
-            .replace(/o['‘’]/gi, "o")
-            .replace(/g['‘’]/gi, "ğ")
-            .replace(/sh/gi, "ş")
-            .replace(/ch/gi, "ç");
-          const u = new SpeechSynthesisUtterance(phonetic);
-          const voices = window.speechSynthesis.getVoices();
-          const uzOrTr = voices.find(v => v.lang.toLowerCase().startsWith("uz")) ||
-                         voices.find(v => v.lang.toLowerCase().startsWith("tr"));
-          if (uzOrTr) {
-            u.voice = uzOrTr;
-            u.lang = uzOrTr.lang;
-          } else {
-            u.lang = "tr-TR";
-          }
-          u.rate = 0.95;
-          window.speechSynthesis.speak(u);
-        }
-      });
+      const player = document.getElementById("uzTtsPlayer");
+      player.pause();
+      player.src = `/api/tts?text=${encodeURIComponent(spoken)}&t=${Date.now()}`;
+      player.play().catch(() => {});
     }
 
+    function replayLastUzbek() {
+      if (!lastSpokenUzbek) return;
+      const player = document.getElementById("uzTtsPlayer");
+      player.pause();
+      player.src = `/api/tts?text=${encodeURIComponent(lastSpokenUzbek)}&t=${Date.now()}`;
+      player.play().catch(() => {});
+    }
+
+    // Telegram Mini App foydalanuvchisini avtomatik aniqlash
     const tgWebApp = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+    let detectedTgUserId = "";
     if (tgWebApp && tgWebApp.initData) {
       tgWebApp.ready();
       tgWebApp.expand();
       const tgUser = tgWebApp.initDataUnsafe && tgWebApp.initDataUnsafe.user;
-      if (tgUser && tgUser.first_name) {
-        document.getElementById("authSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
+      if (tgUser) {
+        if (tgUser.id) {
+          detectedTgUserId = String(tgUser.id);
+          document.getElementById("linkSelfTgBtn").style.display = "block";
+        }
+        if (tgUser.first_name) {
+          document.getElementById("authSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
+        }
       }
     }
 
@@ -1050,6 +1101,20 @@
       renderAll();
     }
 
+    function toggleRevealCard(cardId) {
+      if (revealedCardIds.has(cardId)) revealedCardIds.delete(cardId);
+      else revealedCardIds.add(cardId);
+      renderAll();
+    }
+
+    function copyCardNumber(digits) {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(digits).then(() => alert("Karta raqami nusxalandi: " + digits));
+      } else {
+        alert("Karta raqami: " + digits);
+      }
+    }
+
     function renderAll() {
       const u = state.user;
       document.getElementById("userNameTop").textContent = u.full_name || "Mijoz";
@@ -1066,25 +1131,35 @@
       if (state.cards.length === 0) {
         cardsEl.innerHTML = `<div class="panel" style="text-align:center; color:var(--muted);">Hali kartalar yo‘q. "+ Karta qo‘shish" tugmasini bosing.</div>`;
       } else {
-        cardsEl.innerHTML = state.cards.map(c => `
-          <div class="bank-card theme-${c.theme} ${c.frozen ? 'frozen' : ''}">
-            <div class="card-row">
-              <strong>${c.bank}</strong>
-              <span style="font-size:0.78em; background:rgba(255,255,255,0.2); padding:3px 9px; border-radius:20px;">
-                ${c.frozen ? "Muzlatilgan" : c.card_type}
-              </span>
+        cardsEl.innerHTML = state.cards.map(c => {
+          const isOpen = revealedCardIds.has(c.id);
+          const shownNumber = isOpen ? c.card_full : c.card_masked;
+          return `
+            <div class="bank-card theme-${c.theme} ${c.frozen ? 'frozen' : ''}">
+              <div class="card-row">
+                <strong>${c.bank}</strong>
+                <span style="font-size:0.78em; background:rgba(255,255,255,0.2); padding:3px 9px; border-radius:20px;">
+                  ${c.frozen ? "Muzlatilgan" : c.card_type}
+                </span>
+              </div>
+              <div class="card-bal">${fmtSum(c.balance)}</div>
+              <div class="card-digits-row">
+                <span class="card-digits">${shownNumber}</span>
+                <div style="display:flex; gap:5px;">
+                  <button type="button" class="eye-btn" onclick="toggleRevealCard(${c.id})">${isOpen ? "🙈 Yashirish" : "👁️ Ko‘rish"}</button>
+                  <button type="button" class="eye-btn" onclick="copyCardNumber('${c.card_digits}')">📋</button>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button class="card-mini-btn" onclick="openTopupModal(${c.id})">+ To‘ldirish</button>
+                <button class="card-mini-btn danger" onclick="toggleFreezeCard(${c.id}, ${c.frozen})">
+                  ${c.frozen ? "Faollashtirish" : "SOS Muzlatish"}
+                </button>
+                <button class="card-mini-btn danger" style="flex:0.4;" onclick="removeCard(${c.id})">🗑️</button>
+              </div>
             </div>
-            <div class="card-bal">${fmtSum(c.balance)}</div>
-            <div class="card-digits">${c.card_masked}</div>
-            <div class="card-actions">
-              <button class="card-mini-btn" onclick="topupCardPrompt(${c.id})">+ To‘ldirish</button>
-              <button class="card-mini-btn danger" onclick="toggleFreezeCard(${c.id}, ${c.frozen})">
-                ${c.frozen ? "Faollashtirish" : "SOS Muzlatish"}
-              </button>
-              <button class="card-mini-btn danger" style="flex:0.45;" onclick="removeCard(${c.id})">🗑️</button>
-            </div>
-          </div>
-        `).join("");
+          `;
+        }).join("");
       }
 
       const cardOptions = state.cards.map(c =>
@@ -1130,6 +1205,43 @@
       document.getElementById("certHolderInput").value = u.full_name || "";
     }
 
+    // Karta hisobini to'ldirish modali (O'z kartasidan yoki Sinov)
+    function openTopupModal(cardId) {
+      topupTargetCardId = cardId;
+      const target = state.cards.find(c => c.id === cardId);
+      if (!target) return;
+      document.getElementById("topupTargetName").textContent = `${target.bank} (${target.card_masked})`;
+      document.getElementById("topupError").textContent = "";
+
+      const otherCards = state.cards.filter(c => c.id !== cardId && !c.frozen);
+      let opts = otherCards.map(c =>
+        `<option value="${c.id}">💳 O‘z kartamdan: ${c.bank} (${fmtSum(c.balance)})</option>`
+      ).join("");
+      opts += `<option value="demo">🧪 Sinov hisobini to‘ldirish (Demo balans)</option>`;
+      document.getElementById("topupSourceSelect").innerHTML = opts;
+      document.getElementById("topupModal").classList.add("open");
+    }
+
+    async function submitTopupModal() {
+      const srcVal = document.getElementById("topupSourceSelect").value;
+      const amount = parseInt(document.getElementById("topupAmountInput").value, 10);
+      const errEl = document.getElementById("topupError");
+      errEl.textContent = "";
+
+      const source_card_id = srcVal === "demo" ? null : parseInt(srcVal, 10);
+      try {
+        await apiFetch(`/api/cards/${topupTargetCardId}/topup`, {
+          method: "POST",
+          body: JSON.stringify({ amount, source_card_id })
+        });
+        closeModals();
+        await loadState();
+        speakUzbek(`Karta hisobi ${amount} so'mga to'ldirildi.`);
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
     async function redeemCashback() {
       const activeCard = state.cards.find(c => !c.frozen);
       if (!activeCard) return alert("Keshbek o'tkazish uchun faol karta kerak!");
@@ -1158,7 +1270,6 @@
       el.value = digits.replace(/(.{4})/g, "$1 ").trim();
     }
 
-    // Jonli komissiya va keshbek hisob-kitobi
     function setTxAmount(val) {
       document.getElementById("txAmount").value = val;
       updateTransferPreview();
@@ -1207,19 +1318,6 @@
         speakUzbek("Yangi bank kartasi muvaffaqiyatli qo'shildi.");
       } catch (err) {
         errEl.textContent = err.message;
-      }
-    }
-
-    async function topupCardPrompt(cardId) {
-      const raw = prompt("Kartani qancha so'mga to'ldirmoqchisiz?", "200000");
-      if (!raw) return;
-      const amount = parseInt(raw.replace(/\D/g, ""), 10);
-      if (!amount || amount < 1000) return alert("Minimal summa: 1 000 so'm");
-      try {
-        await apiFetch(`/api/cards/${cardId}/topup`, { method: "POST", body: JSON.stringify({ amount }) });
-        await loadState();
-      } catch (err) {
-        alert(err.message);
       }
     }
 
@@ -1392,6 +1490,23 @@
       }
     }
 
+    async function linkMyTelegramSelf() {
+      if (!detectedTgUserId) return alert("Ilovani Telegram bot ichidan oching.");
+      const st = document.getElementById("tgStatusMsg");
+      try {
+        await apiFetch("/api/telegram/link-self", {
+          method: "POST",
+          body: JSON.stringify({ chat_id: detectedTgUserId })
+        });
+        await loadState();
+        st.style.color = "#16a34a";
+        st.textContent = "Telegram hisobingiz 1 bosishda muvaffaqiyatli ulandi!";
+      } catch (err) {
+        st.style.color = "#dc2626";
+        st.textContent = err.message;
+      }
+    }
+
     async function detectTelegramChat() {
       const token = document.getElementById("profTgToken").value.trim();
       const st = document.getElementById("tgStatusMsg");
@@ -1415,7 +1530,7 @@
       try {
         await apiFetch("/api/telegram/test", { method: "POST", body: JSON.stringify({ bot_token: token, chat_id: chatId }) });
         st.style.color = "#16a34a";
-        st.textContent = "Telegramga test xabar bordi!";
+        st.textContent = "Telegramga test 2FA xabar bordi!";
       } catch (err) {
         st.style.color = "#dc2626";
         st.textContent = err.message;
@@ -1429,7 +1544,7 @@
       try {
         await apiFetch("/api/telegram/setup-miniapp", { method: "POST", body: JSON.stringify({ bot_token: token, chat_id: chatId }) });
         st.style.color = "#16a34a";
-        st.textContent = "Tayyor! Telegram botingizda '🏦 Yagona Bank' tugmasi chiqdi!";
+        st.textContent = "Tayyor! Markaziy bot menyusida '🏦 Yagona Bank' tugmasi o'rnatildi!";
       } catch (err) {
         st.style.color = "#dc2626";
         st.textContent = err.message;

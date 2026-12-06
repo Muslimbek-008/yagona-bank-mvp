@@ -9,12 +9,12 @@ import socket
 import sqlite3
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
 from typing import Optional
 
+import edge_tts
 import qrcode
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -27,6 +27,7 @@ app = FastAPI(title="Yagona Bank — AI FinTech Platform")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "bank.db")
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
+ENV_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 
 SESSION_TTL_SECONDS = 900
 WEAK_PINS = {
@@ -135,19 +136,24 @@ def format_card_mask(digits16: str) -> str:
     return digits16
 
 
+def format_card_full(digits16: str) -> str:
+    d = "".join(ch for ch in digits16 if ch.isdigit())
+    if len(d) == 16:
+        return f"{d[:4]} {d[4:8]} {d[8:12]} {d[12:]}"
+    return digits16
+
+
 def format_balance(amount: int) -> str:
     return f"{amount:,}".replace(",", " ") + " so'm"
 
 
 def calculate_transfer_economics(amount: int) -> tuple[int, int]:
-    # 100 000 so'mgacha komissiya 0%, undan yuqorisiga 0.5%; keshbek 0.2%
     fee = 0 if amount <= 100_000 else round(amount * 0.005)
     cashback = max(100, round(amount * 0.002)) if amount >= 10_000 else 0
     return fee, cashback
 
 
 def calculate_payment_economics(category: str, amount: int) -> tuple[int, int]:
-    # Kommunal to'lovlar: 0% komissiya, 2% keshbek; Mobil/Internet: 0% komissiya, 1.5% keshbek
     fee = 0
     rate = 0.02 if category in ("electric", "gas", "water") else 0.015
     cashback = round(amount * rate)
@@ -173,7 +179,7 @@ def clean_latin(text: str) -> str:
 def telegram_api_post(bot_token: str, method: str, payload_dict: dict) -> tuple[bool, str]:
     token = bot_token.strip()
     if not token:
-        return False, "Bot Token kiritilmagan"
+        return False, "Markaziy Bot Token ulanmagan"
 
     url = f"https://api.telegram.org/bot{token}/{method}"
     payload = json.dumps(payload_dict).encode("utf-8")
@@ -200,7 +206,7 @@ def telegram_api_post(bot_token: str, method: str, payload_dict: dict) -> tuple[
 def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool, str]:
     cid = chat_id.strip()
     if not cid:
-        return False, "Chat ID kiritilmagan"
+        return False, "Telegram Chat ID ulanmagan"
     return telegram_api_post(bot_token, "sendMessage", {"chat_id": cid, "text": text})
 
 
@@ -208,6 +214,28 @@ def get_db():
     conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def get_central_bot_token() -> str:
+    if ENV_BOT_TOKEN:
+        return ENV_BOT_TOKEN
+    with get_db() as conn:
+        row = conn.execute("SELECT value FROM platform_config WHERE key = 'central_bot_token'").fetchone()
+        if row and row["value"].strip():
+            return row["value"].strip()
+        u = conn.execute("SELECT tg_bot_token FROM users WHERE tg_bot_token != '' LIMIT 1").fetchone()
+        return u["tg_bot_token"].strip() if u else ""
+
+
+def set_central_bot_token(token: str):
+    t = token.strip()
+    if not t or "..." in t:
+        return
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO platform_config (key, value) VALUES ('central_bot_token', ?)",
+            (t,),
+        )
 
 
 def log_audit(user_id: int, event: str, detail: str, ip: str = "127.0.0.1", level: str = "info"):
@@ -221,6 +249,12 @@ def log_audit(user_id: int, event: str, detail: str, ip: str = "127.0.0.1", leve
 
 def init_db():
     with get_db() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS platform_config (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -354,23 +388,15 @@ def get_current_user_id(x_token: Optional[str], request: Request) -> int:
     return sess["user_id"]
 
 
-def resolve_bot_token(user_id: int, incoming_token: str) -> str:
-    t = incoming_token.strip()
-    if "..." in t or not t:
-        with get_db() as conn:
-            row = conn.execute("SELECT tg_bot_token FROM users WHERE id = ?", (user_id,)).fetchone()
-            return row["tg_bot_token"].strip() if row else ""
-    return t
-
-
 def notify_user_tg(user_id: int, title: str, body: str):
     with get_db() as conn:
         u = conn.execute(
             "SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM users WHERE id = ?", (user_id,)
         ).fetchone()
-    if u and u["guardian_enabled"] and u["tg_bot_token"] and u["tg_chat_id"]:
+    bot_token = (u["tg_bot_token"].strip() if u and u["tg_bot_token"] else "") or get_central_bot_token()
+    if u and u["guardian_enabled"] and bot_token and u["tg_chat_id"]:
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-        send_telegram_message(u["tg_bot_token"], u["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
+        send_telegram_message(bot_token, u["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
 
 
 # --- Pydantic modellari ---
@@ -396,6 +422,7 @@ class AddCardReq(BaseModel):
 
 class TopupReq(BaseModel):
     amount: int
+    source_card_id: Optional[int] = None
 
 
 class RedeemCashbackReq(BaseModel):
@@ -438,12 +465,16 @@ class SettingsReq(BaseModel):
     new_pin: Optional[str] = None
 
 
+class TgLinkReq(BaseModel):
+    chat_id: str
+
+
 class TgDetectReq(BaseModel):
-    bot_token: str
+    bot_token: str = ""
 
 
 class TgTestReq(BaseModel):
-    bot_token: str
+    bot_token: str = ""
     chat_id: str
 
 
@@ -456,7 +487,7 @@ class CertReq(BaseModel):
     holder_name: str
 
 
-# --- PWA, Uzbek TTS va Frontend ---
+# --- PWA, Haqiqiy O'zbekcha Neural TTS (edge-tts) va Frontend ---
 
 def render_app_icon(size: int) -> bytes:
     img = Image.new("RGBA", (size, size), (26, 115, 232, 255))
@@ -494,7 +525,7 @@ def get_manifest():
         content={
             "name": "Yagona Bank — Raqamli Bank",
             "short_name": "Yagona Bank",
-            "description": "Keksalar va oilalar uchun AI ovozli himoyalangan raqamli bank",
+            "description": "Keksalar va oilalar uchun o'zbekcha ovozli AI raqamli bank",
             "start_url": "/",
             "display": "standalone",
             "background_color": "#f1f5f9",
@@ -522,26 +553,22 @@ def get_service_worker():
 
 
 @app.get("/api/tts")
-def uzbek_tts_audio(text: str):
-    clean = " ".join(text.strip().split())[:220]
+async def uzbek_tts_audio(text: str):
+    clean = " ".join(text.strip().split())[:260]
     if not clean:
         raise HTTPException(status_code=400, detail="Matn bo'sh")
 
-    encoded = urllib.parse.quote(clean)
-    url = f"https://translate.google.com/translate_tts?ie=UTF-8&tl=uz&client=tw-ob&q={encoded}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Referer": "https://translate.google.com/",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            audio_bytes = resp.read()
-        return Response(content=audio_bytes, media_type="audio/mpeg")
+        communicate = edge_tts.Communicate(clean, "uz-UZ-MadinaNeural")
+        mp3_bytes = bytearray()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                mp3_bytes.extend(chunk["data"])
+        if not mp3_bytes:
+            raise RuntimeError("Audio oqimi bo'sh")
+        return Response(content=bytes(mp3_bytes), media_type="audio/mpeg")
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"TTS xizmati vaqtincha band: {str(e)}")
+        raise HTTPException(status_code=502, detail=f"O'zbekcha TTS xatosi: {str(e)}")
 
 
 @app.get("/")
@@ -661,14 +688,21 @@ def logout_user(request: Request, x_token: Optional[str] = Header(None)):
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
+    central_token = get_central_bot_token()
     with get_db() as conn:
         u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
-        cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
+        cards_raw = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
         txs = [dict(r) for r in conn.execute("SELECT * FROM user_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25", (uid,)).fetchall()]
         orders = [dict(r) for r in conn.execute("SELECT * FROM user_orders WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
 
+    cards = []
+    for c in cards_raw:
+        c["card_full"] = format_card_full(c["card_digits"])
+        cards.append(c)
+
     total_balance = sum(c["balance"] for c in cards if not c["frozen"])
-    tg_connected = bool(u["tg_bot_token"].strip() and u["tg_chat_id"].strip())
+    effective_token = (u["tg_bot_token"].strip() if u["tg_bot_token"] else "") or central_token
+    tg_connected = bool(effective_token and u["tg_chat_id"].strip())
 
     return {
         "user": {
@@ -678,7 +712,8 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
             "guardian_name": u["guardian_name"],
             "guardian_phone": u["guardian_phone"],
             "guardian_enabled": bool(u["guardian_enabled"]),
-            "tg_bot_token_masked": mask_secret_token(u["tg_bot_token"]),
+            "tg_bot_token_masked": mask_secret_token(effective_token),
+            "central_bot_ready": bool(central_token),
             "tg_chat_id": u["tg_chat_id"],
             "tg_connected": tg_connected,
             "transfer_limit": u["transfer_limit"],
@@ -770,21 +805,49 @@ def topup_card(card_id: int, data: TopupReq, request: Request, x_token: Optional
 
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     with get_db() as conn:
-        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
-        if not c:
+        target = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+        if not target:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
-        if c["frozen"]:
+        if target["frozen"]:
             raise HTTPException(status_code=400, detail="Muzlatilgan kartani to'ldirib bo'lmaydi")
 
+        # Agar manba karta tanlangan bo'lsa — real kartadan kartaga o'tkazma bajariladi
+        if data.source_card_id:
+            if data.source_card_id == card_id:
+                raise HTTPException(status_code=400, detail="Bir xil kartadan o'ziga o'tkazib bo'lmaydi")
+            src = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.source_card_id, uid)).fetchone()
+            if not src:
+                raise HTTPException(status_code=404, detail="Manba karta topilmadi")
+            if src["frozen"]:
+                raise HTTPException(status_code=400, detail="Manba karta muzlatilgan")
+            if data.amount > src["balance"]:
+                raise HTTPException(status_code=400, detail=f"{src['bank']} kartasida mablag' yetarli emas")
+
+            conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (data.amount, data.source_card_id))
+            conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
+                (uid, f"O'z kartasiga o'tkazma ({target['bank']})", src["bank"], data.amount, now_str),
+            )
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'topup', ?, ?, ?, ?)""",
+                (uid, f"Kartadan to'ldirildi ({src['bank']})", target["bank"], data.amount, now_str),
+            )
+            log_audit(uid, "Kartalararo to'ldirish", f"{src['bank']} -> {target['bank']}: {format_balance(data.amount)}", client_ip, "success")
+            return {"ok": True, "mode": "card_to_card"}
+
+        # Sinov (Demo) to'ldirish
         conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
         conn.execute(
             """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'in', 'topup', 'Hisobni to''ldirish (Kirim)', ?, ?, ?)""",
-            (uid, c["bank"], data.amount, now_str),
+               VALUES (?, 'in', 'topup', 'Sinov balansi to''ldirildi', ?, ?, ?)""",
+            (uid, target["bank"], data.amount, now_str),
         )
 
-    log_audit(uid, "Hisob to'ldirildi", f"{c['bank']}: +{format_balance(data.amount)}", client_ip, "success")
-    return {"ok": True}
+    log_audit(uid, "Sinov hisob to'ldirildi", f"{target['bank']}: +{format_balance(data.amount)}", client_ip, "info")
+    return {"ok": True, "mode": "demo"}
 
 
 @app.post("/api/cards/{card_id}/freeze")
@@ -937,13 +1000,14 @@ def create_user_otp(uid: int, reason: str, payload: dict, client_ip: str, u: sql
         "payload": payload,
     }
 
+    bot_token = (u["tg_bot_token"].strip() if u["tg_bot_token"] else "") or get_central_bot_token()
     tg_msg = (
         f"🔐 YAGONA BANK — TASDIQLASH KODI (2FA)\n\n"
         f"Amal: {reason}\n"
         f"Tasdiqlash kodi: {code}\n\n"
         f"⚠️ Agar bu amalni yaqiningiz bajarmayotgan bo'lsa, kodni HECH KIMGA BERMANG!"
     )
-    tg_ok, tg_err = send_telegram_message(u["tg_bot_token"], u["tg_chat_id"], tg_msg)
+    tg_ok, tg_err = send_telegram_message(bot_token, u["tg_chat_id"], tg_msg)
 
     if tg_ok:
         log_audit(uid, "Telegram 2FA yuborildi", f"{reason} -> Chat ID: {u['tg_chat_id']}", client_ip, "warning")
@@ -1136,14 +1200,33 @@ def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = He
     return {"ok": True}
 
 
-# --- Sozlamalar va Telegram Mini App ---
+# --- Telegram 1-bosishda ulash va Markaziy Bot ---
+
+@app.post("/api/telegram/link-self")
+def link_telegram_self(data: TgLinkReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    cid = data.chat_id.strip()
+    if not cid:
+        raise HTTPException(status_code=400, detail="Telegram Chat ID topilmadi")
+
+    with get_db() as conn:
+        conn.execute("UPDATE users SET tg_chat_id = ? WHERE id = ?", (cid, uid))
+
+    bot_token = get_central_bot_token()
+    if bot_token:
+        send_telegram_message(bot_token, cid, "✅ Yagona Bank: Telegram 2FA nazorati 1 bosishda muvaffaqiyatli ulandi!")
+    log_audit(uid, "Telegram 2FA ulandi", f"Chat ID: {cid}", get_client_ip(request), "success")
+    return {"ok": True}
+
 
 @app.post("/api/telegram/detect-chat")
 def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
-    token = resolve_bot_token(uid, data.bot_token)
+    token = data.bot_token.strip()
+    if not token or "..." in token:
+        token = get_central_bot_token()
     if not token:
-        raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
+        raise HTTPException(status_code=400, detail="Markaziy Bot Token hali sozlanmagan")
 
     url = f"https://api.telegram.org/bot{token}/getUpdates"
     try:
@@ -1160,7 +1243,7 @@ def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[
 
         raise HTTPException(
             status_code=404,
-            detail="Xabar topilmadi. Telegramda botingizga /start yuboring va qayta bosing.",
+            detail="Xabar topilmadi. Telegramda rasmiy botga /start yuboring va qayta bosing.",
         )
     except HTTPException:
         raise
@@ -1171,7 +1254,9 @@ def detect_telegram_chat(data: TgDetectReq, request: Request, x_token: Optional[
 @app.post("/api/telegram/test")
 def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
-    token = resolve_bot_token(uid, data.bot_token)
+    token = data.bot_token.strip()
+    if not token or "..." in token:
+        token = get_central_bot_token()
     ok, err = send_telegram_message(
         token,
         data.chat_id,
@@ -1186,9 +1271,14 @@ def test_telegram_connection(data: TgTestReq, request: Request, x_token: Optiona
 def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
     client_ip = get_client_ip(request)
-    token = resolve_bot_token(uid, data.bot_token)
+    token = data.bot_token.strip()
+    if not token or "..." in token:
+        token = get_central_bot_token()
+    else:
+        set_central_bot_token(token)
+
     if not token:
-        raise HTTPException(status_code=400, detail="Avval Bot Tokenni kiriting")
+        raise HTTPException(status_code=400, detail="Avval Admin bo'limida Markaziy Bot Tokenni kiriting")
 
     app_url = get_public_base_url(request)
     if not app_url.startswith("https://"):
@@ -1227,7 +1317,7 @@ def setup_telegram_miniapp(data: TgTestReq, request: Request, x_token: Optional[
             },
         )
 
-    log_audit(uid, "Telegram Mini App ulandi", f"URL: {app_url}", client_ip, "success")
+    log_audit(uid, "Markaziy Telegram Mini App ulandi", f"URL: {app_url}", client_ip, "success")
     return {"ok": True, "url": app_url}
 
 
@@ -1244,9 +1334,12 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
     safe_gname = sanitize_text(data.guardian_name, 60)
     safe_gphone = sanitize_text(data.guardian_phone, 30)
 
+    incoming_token = data.tg_bot_token.strip()
+    if incoming_token and "..." not in incoming_token:
+        set_central_bot_token(incoming_token)
+
     with get_db() as conn:
         existing = conn.execute("SELECT tg_bot_token, pin_salt FROM users WHERE id = ?", (uid,)).fetchone()
-        incoming_token = data.tg_bot_token.strip()
         final_token = existing["tg_bot_token"] if "..." in incoming_token else incoming_token
 
         conn.execute(
@@ -1303,13 +1396,11 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
     text = raw.lower()
     compact_digits = re.sub(r"\s+", "", text)
 
-    # 1. Tungi / Kunduzgi rejim
     if any(w in text for w in ["tungi", "qora fon", "qorong'i", "qorongi", "dark"]):
         return {"action": "theme_dark", "reply": "Tungi rejim yoqildi."}
     if any(w in text for w in ["kunduzgi", "oq fon", "yorug'", "yorug", "light"]):
         return {"action": "theme_light", "reply": "Kunduzgi rejim yoqildi."}
 
-    # 2. Keshbek tekshirish
     if any(w in text for w in ["keshbek", "cashback", "bonus"]):
         with get_db() as conn:
             u = conn.execute("SELECT cashback_balance FROM users WHERE id = ?", (uid,)).fetchone()
@@ -1319,7 +1410,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             "reply": f"Sizda jami {format_balance(cb)} keshbek yig'ilgan. Uni asosiy ekrandan kartangizga o'tkazib olishingiz mumkin.",
         }
 
-    # 3. Balans va pensiya
     if any(w in text for w in ["balans", "pensiya", "qancha", "hisob", "mablag", "pulim"]):
         with get_db() as conn:
             cards = conn.execute("SELECT bank, balance, frozen FROM user_cards WHERE user_id = ?", (uid,)).fetchall()
@@ -1331,7 +1421,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         ]
         return {"action": "speak", "reply": "Hisobingiz holati: " + ". ".join(details) + "."}
 
-    # 4. SOS karta muzlatish
     if any(w in text for w in ["muzlat", "blok", "yo'qol", "yoqol", "yop"]):
         with get_db() as conn:
             cards = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ?", (uid,)).fetchall()]
@@ -1344,7 +1433,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         notify_user_tg(uid, "🚨 YAGONA BANK — SOS OGOHLANTIRISH!", f"Karta ovozli buyruq orqali muzlatildi: {target['bank']}")
         return {"action": "refresh", "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!"}
 
-    # 5. Pul o'tkazmasi (karta va summani ham ajratib oladi)
     if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod"]):
         card_match = re.search(r"\d{16}", compact_digits)
         amount = extract_uzbek_amount(text)
@@ -1360,7 +1448,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             "reply": msg,
         }
 
-    # 6. To'lovlar (Mobil, Elektr, Gaz, Internet)
     if any(w in text for w in ["to'lov", "tolov", "to'la", "tola", "tashla", "svet", "elektr", "gaz", "beeline", "ucell", "uzmobile", "mobiuz", "internet"]):
         cat = "mobile"
         prov = "Uzmobile"
@@ -1386,7 +1473,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             "reply": f"{prov} uchun to'lov oynasi ochildi. Ma'lumotlarni tekshirib tasdiqlang.",
         }
 
-    # 7. Hujjat / QR / Oson rejim
     if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "qr"]):
         return {"action": "tab_qr", "reply": "QR va Elektron ma'lumotnomalar bo'limi ochildi."}
 
