@@ -3,3 +3,4 @@ uvicorn
 fpdf2
 qrcode[pil]
 edge-tts
+cryptography

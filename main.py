@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import hmac
 import html
 import io
 import json
@@ -7,8 +9,10 @@ import re
 import secrets
 import socket
 import sqlite3
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
@@ -16,13 +20,14 @@ from typing import Optional
 
 import edge_tts
 import qrcode
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fpdf import FPDF
 from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
-app = FastAPI(title="Yagona Bank — AI FinTech Platform")
+app = FastAPI(title="Yagona Bank — Enterprise Security FinTech")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "bank.db")
@@ -30,15 +35,72 @@ INDEX_PATH = os.path.join(BASE_DIR, "index.html")
 ENV_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 
 SESSION_TTL_SECONDS = 900
+PBKDF2_ITERATIONS = 260_000
 WEAK_PINS = {
     "0000", "1111", "2222", "3333", "4444", "5555",
     "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026",
 }
 
+tx_lock = threading.Lock()
 active_sessions: dict[str, dict] = {}
 ip_requests: dict[str, list[float]] = defaultdict(list)
 login_failures: dict[str, dict] = defaultdict(lambda: {"count": 0, "locked_until": 0.0})
 pending_otps: dict[int, dict] = {}
+
+
+def load_or_create_master_key() -> bytes:
+    env_secret = os.environ.get("APP_SECRET_KEY", "").strip()
+    if env_secret:
+        digest = hashlib.sha256(env_secret.encode("utf-8")).digest()
+        return base64.urlsafe_b64encode(digest)
+
+    key_file = os.path.join(BASE_DIR, ".master.key")
+    if os.path.exists(key_file):
+        try:
+            with open(key_file, "rb") as f:
+                raw = f.read().strip()
+                if len(raw) == 44:
+                    return raw
+        except Exception:
+            pass
+
+    generated = Fernet.generate_key()
+    try:
+        with open(key_file, "wb") as f:
+            f.write(generated)
+    except Exception:
+        pass
+    return generated
+
+
+MASTER_KEY = load_or_create_master_key()
+CIPHER = Fernet(MASTER_KEY)
+
+
+def encrypt_sensitive(plain_text: str) -> str:
+    t = plain_text.strip()
+    if not t:
+        return ""
+    if t.startswith("gAAAAA"):
+        return t
+    return CIPHER.encrypt(t.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_sensitive(cipher_text: str) -> str:
+    t = cipher_text.strip()
+    if not t:
+        return ""
+    if not t.startswith("gAAAAA"):
+        return t
+    try:
+        return CIPHER.decrypt(t.encode("utf-8")).decode("utf-8")
+    except InvalidToken:
+        return ""
+
+
+def blind_index_hash(value: str) -> str:
+    clean = "".join(ch for ch in value if ch.isdigit())
+    return hmac.new(MASTER_KEY, clean.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 @app.middleware("http")
@@ -63,6 +125,7 @@ async def security_middleware(request: Request, call_next):
 
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Content-Security-Policy"] = (
         "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     )
@@ -98,12 +161,20 @@ def get_public_base_url(request: Request) -> str:
 
 
 def hash_pin(pin: str, salt: str) -> str:
-    return hashlib.sha256((salt + ":" + pin).encode("utf-8")).hexdigest()
+    dk = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ITERATIONS)
+    return "pbkdf2$" + dk.hex()
+
+
+def verify_pin(pin: str, salt: str, stored_hash: str) -> bool:
+    if stored_hash.startswith("pbkdf2$"):
+        return hmac.compare_digest(hash_pin(pin, salt), stored_hash)
+    legacy = hashlib.sha256((salt + ":" + pin).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored_hash)
 
 
 def ua_fingerprint(request: Request) -> str:
     ua = request.headers.get("user-agent", "unknown")
-    return hashlib.sha256(ua.encode("utf-8")).hexdigest()[:16]
+    return hmac.new(MASTER_KEY, ua.encode("utf-8"), hashlib.sha256).hexdigest()[:20]
 
 
 def mask_secret_token(token: str) -> str:
@@ -177,7 +248,7 @@ def clean_latin(text: str) -> str:
 
 
 def telegram_api_post(bot_token: str, method: str, payload_dict: dict) -> tuple[bool, str]:
-    token = bot_token.strip()
+    token = decrypt_sensitive(bot_token).strip()
     if not token:
         return False, "Markaziy Bot Token ulanmagan"
 
@@ -211,7 +282,7 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool
 
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=15.0)
+    conn = sqlite3.connect(DB_PATH, timeout=20.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -222,19 +293,20 @@ def get_central_bot_token() -> str:
     with get_db() as conn:
         row = conn.execute("SELECT value FROM platform_config WHERE key = 'central_bot_token'").fetchone()
         if row and row["value"].strip():
-            return row["value"].strip()
+            return decrypt_sensitive(row["value"].strip())
         u = conn.execute("SELECT tg_bot_token FROM users WHERE tg_bot_token != '' LIMIT 1").fetchone()
-        return u["tg_bot_token"].strip() if u else ""
+        return decrypt_sensitive(u["tg_bot_token"].strip()) if u else ""
 
 
 def set_central_bot_token(token: str):
     t = token.strip()
     if not t or "..." in t:
         return
+    enc = encrypt_sensitive(t)
     with get_db() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO platform_config (key, value) VALUES ('central_bot_token', ?)",
-            (t,),
+            (enc,),
         )
 
 
@@ -283,13 +355,35 @@ def init_db():
                 user_id INTEGER NOT NULL,
                 bank TEXT NOT NULL,
                 card_type TEXT NOT NULL,
-                card_digits TEXT NOT NULL,
+                card_digits TEXT NOT NULL DEFAULT '',
+                card_encrypted TEXT NOT NULL DEFAULT '',
+                card_hash TEXT NOT NULL DEFAULT '',
                 card_masked TEXT NOT NULL,
                 balance INTEGER NOT NULL DEFAULT 0,
                 theme TEXT NOT NULL DEFAULT 'blue',
                 frozen INTEGER NOT NULL DEFAULT 0
             )
         """)
+        for col_sql in [
+            "ALTER TABLE user_cards ADD COLUMN card_encrypted TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE user_cards ADD COLUMN card_hash TEXT NOT NULL DEFAULT ''",
+        ]:
+            try:
+                conn.execute(col_sql)
+            except sqlite3.OperationalError:
+                pass
+
+        # Eski ochiq karta raqamlarini AES-256 shifrlashga o'tkazish
+        legacy_rows = conn.execute(
+            "SELECT id, card_digits FROM user_cards WHERE card_digits != '' AND card_digits != 'ENCRYPTED'"
+        ).fetchall()
+        for r in legacy_rows:
+            raw_digits = r["card_digits"]
+            conn.execute(
+                "UPDATE user_cards SET card_encrypted = ?, card_hash = ?, card_digits = 'ENCRYPTED' WHERE id = ?",
+                (encrypt_sensitive(raw_digits), blind_index_hash(raw_digits), r["id"]),
+            )
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS user_transactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -335,7 +429,7 @@ def init_db():
 
         if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
             now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-            salt = "demo_salt_2026"
+            salt = secrets.token_hex(16)
             cur = conn.execute(
                 """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, cashback_balance, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, 1, 500000, 14500, ?)""",
@@ -350,14 +444,24 @@ def init_db():
                 ),
             )
             demo_uid = cur.lastrowid
-            conn.executemany(
-                """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
-                [
-                    (demo_uid, "Xalq banki (Pensiya)", "Humo", "9860120145894521", "9860 12** **** 4521", 1450000, "emerald"),
-                    (demo_uid, "Kapitalbank", "Uzcard", "8600490277311094", "8600 49** **** 1094", 620000, "blue"),
-                ],
-            )
+            for bank_name, c_type, digits, bal, theme in [
+                ("Xalq banki (Pensiya)", "Humo", "9860120145894521", 1450000, "emerald"),
+                ("Kapitalbank", "Uzcard", "8600490277311094", 620000, "blue"),
+            ]:
+                conn.execute(
+                    """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_encrypted, card_hash, card_masked, balance, theme, frozen)
+                       VALUES (?, ?, ?, 'ENCRYPTED', ?, ?, ?, ?, ?, 0)""",
+                    (
+                        demo_uid,
+                        bank_name,
+                        c_type,
+                        encrypt_sensitive(digits),
+                        blind_index_hash(digits),
+                        format_card_mask(digits),
+                        bal,
+                        theme,
+                    ),
+                )
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                    VALUES (?, 'in', 'pension', 'Pensiya jamg''armasi (Oylik)', 'Xalq banki (Pensiya)', 1450000, ?)""",
@@ -375,12 +479,12 @@ def get_current_user_id(x_token: Optional[str], request: Request) -> int:
     sess = active_sessions[x_token]
     now = time.time()
     if now > sess["expires"]:
-        del active_sessions[x_token]
+        active_sessions.pop(x_token, None)
         raise HTTPException(status_code=401, detail="Sessiya vaqti tugadi. Qayta kiring.")
 
-    if sess["ua_hash"] != ua_fingerprint(request):
+    if not hmac.compare_digest(sess["ua_hash"], ua_fingerprint(request)):
         uid = sess["user_id"]
-        del active_sessions[x_token]
+        active_sessions.pop(x_token, None)
         log_audit(uid, "Xavfsizlik ogohlantirishi", "Token boshqa brauzerdan ishlatilishiga urinildi", get_client_ip(request), "danger")
         raise HTTPException(status_code=401, detail="Qurilma mos kelmadi. Qayta kiring.")
 
@@ -393,7 +497,8 @@ def notify_user_tg(user_id: int, title: str, body: str):
         u = conn.execute(
             "SELECT guardian_enabled, tg_bot_token, tg_chat_id FROM users WHERE id = ?", (user_id,)
         ).fetchone()
-    bot_token = (u["tg_bot_token"].strip() if u and u["tg_bot_token"] else "") or get_central_bot_token()
+    user_tok = decrypt_sensitive(u["tg_bot_token"]) if u and u["tg_bot_token"] else ""
+    bot_token = user_tok or get_central_bot_token()
     if u and u["guardian_enabled"] and bot_token and u["tg_chat_id"]:
         now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
         send_telegram_message(bot_token, u["tg_chat_id"], f"{title}\n\n{body}\nVaqt: {now_str}")
@@ -487,23 +592,15 @@ class CertReq(BaseModel):
     holder_name: str
 
 
-# --- PWA, Haqiqiy O'zbekcha Neural TTS (edge-tts) va Frontend ---
+# --- PWA, Haqiqiy O'zbekcha Neural TTS va Frontend ---
 
 def render_app_icon(size: int) -> bytes:
     img = Image.new("RGBA", (size, size), (26, 115, 232, 255))
     draw = ImageDraw.Draw(img)
     pad = int(size * 0.14)
-    draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=int(size * 0.2),
-        fill=(255, 255, 255, 255),
-    )
+    draw.rounded_rectangle([pad, pad, size - pad, size - pad], radius=int(size * 0.2), fill=(255, 255, 255, 255))
     inner = int(size * 0.28)
-    draw.rounded_rectangle(
-        [inner, inner, size - inner, size - inner],
-        radius=int(size * 0.12),
-        fill=(15, 23, 42, 255),
-    )
+    draw.rounded_rectangle([inner, inner, size - inner, size - inner], radius=int(size * 0.12), fill=(15, 23, 42, 255))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -578,7 +675,7 @@ def serve_frontend():
     return FileResponse(INDEX_PATH)
 
 
-# --- Auth: Ro'yxatdan o'tish va Kirish ---
+# --- Auth: Ro'yxatdan o'tish va Kirish (PBKDF2-HMAC-SHA256) ---
 
 @app.post("/api/register")
 def register_user(data: RegisterReq, request: Request):
@@ -597,42 +694,50 @@ def register_user(data: RegisterReq, request: Request):
     if data.pin in WEAK_PINS:
         raise HTTPException(status_code=400, detail="Juda oddiy PIN (1234, 1111) mumkin emas! Boshqa kod tanlang.")
 
-    salt = secrets.token_hex(8)
+    salt = secrets.token_hex(16)
     pin_h = hash_pin(data.pin, salt)
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
-    with get_db() as conn:
-        exists = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
-        if exists:
-            raise HTTPException(status_code=400, detail="Bu telefon raqami allaqachon ro'yxatdan o'tgan. Kirish oynasidan kiring.")
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            exists = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
+            if exists:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Bu telefon raqami allaqachon ro'yxatdan o'tgan. Kirish oynasidan kiring.")
 
-        cur = conn.execute(
-            """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, cashback_balance, created_at)
-               VALUES (?, ?, ?, ?, 'Yaqin qarindosh', '', 1, 500000, 5000, ?)""",
-            (phone, full_name, salt, pin_h, now_str),
-        )
-        uid = cur.lastrowid
+            cur = conn.execute(
+                """INSERT INTO users (phone, full_name, pin_salt, pin_hash, guardian_name, guardian_phone, guardian_enabled, transfer_limit, cashback_balance, created_at)
+                   VALUES (?, ?, ?, ?, 'Yaqin qarindosh', '', 1, 500000, 5000, ?)""",
+                (phone, full_name, salt, pin_h, now_str),
+            )
+            uid = cur.lastrowid
 
-        rand_mid = f"{secrets.randbelow(8999)+1000}{secrets.randbelow(8999)+1000}"
-        card_digits = f"9860{rand_mid}2026"
-        conn.execute(
-            """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
-               VALUES (?, 'Yagona Virtual', 'Humo', ?, ?, 250000, 'indigo', 0)""",
-            (uid, card_digits, format_card_mask(card_digits)),
-        )
-        conn.execute(
-            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'in', 'bonus', 'Yangi mijoz bonusi + 5 000 keshbek', 'Yagona Virtual (Humo)', 250000, ?)""",
-            (uid, now_str),
-        )
+            rand_mid = f"{secrets.randbelow(8999)+1000}{secrets.randbelow(8999)+1000}"
+            card_digits = f"9860{rand_mid}2026"
+            conn.execute(
+                """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_encrypted, card_hash, card_masked, balance, theme, frozen)
+                   VALUES (?, 'Yagona Virtual', 'Humo', 'ENCRYPTED', ?, ?, ?, 250000, 'indigo', 0)""",
+                (uid, encrypt_sensitive(card_digits), blind_index_hash(card_digits), format_card_mask(card_digits)),
+            )
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'bonus', 'Yangi mijoz bonusi + 5 000 keshbek', 'Yagona Virtual (Humo)', 250000, ?)""",
+                (uid, now_str),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
-    token = secrets.token_urlsafe(24)
+    token = secrets.token_urlsafe(32)
     active_sessions[token] = {
         "user_id": uid,
         "expires": time.time() + SESSION_TTL_SECONDS,
         "ua_hash": ua_fingerprint(request),
     }
-    log_audit(uid, "Yangi akkaunt ochildi", f"{full_name} ({phone})", client_ip, "success")
+    log_audit(uid, "Yangi akkaunt ochildi (AES-256)", f"{full_name} ({phone})", client_ip, "success")
     return {"ok": True, "token": token, "phone": phone, "full_name": full_name}
 
 
@@ -649,7 +754,7 @@ def login_user(data: LoginReq, request: Request):
     with get_db() as conn:
         user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
 
-    if not user or hash_pin(data.pin, user["pin_salt"]) != user["pin_hash"]:
+    if not user or not verify_pin(data.pin, user["pin_salt"], user["pin_hash"]):
         fail_info["count"] += 1
         if fail_info["count"] >= 3:
             fail_info["locked_until"] = now + 30
@@ -664,7 +769,7 @@ def login_user(data: LoginReq, request: Request):
         )
 
     fail_info["count"] = 0
-    token = secrets.token_urlsafe(24)
+    token = secrets.token_urlsafe(32)
     active_sessions[token] = {
         "user_id": user["id"],
         "expires": now + SESSION_TTL_SECONDS,
@@ -678,7 +783,7 @@ def login_user(data: LoginReq, request: Request):
 def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     if x_token and x_token in active_sessions:
         uid = active_sessions[x_token]["user_id"]
-        del active_sessions[x_token]
+        active_sessions.pop(x_token, None)
         log_audit(uid, "Tizimdan chiqildi", "Sessiya yakunlandi", get_client_ip(request), "info")
     return {"ok": True}
 
@@ -697,11 +802,16 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
 
     cards = []
     for c in cards_raw:
-        c["card_full"] = format_card_full(c["card_digits"])
+        decrypted_digits = decrypt_sensitive(c.get("card_encrypted", "")) or c.get("card_digits", "")
+        c["card_digits"] = decrypted_digits
+        c["card_full"] = format_card_full(decrypted_digits)
+        c.pop("card_encrypted", None)
+        c.pop("card_hash", None)
         cards.append(c)
 
     total_balance = sum(c["balance"] for c in cards if not c["frozen"])
-    effective_token = (u["tg_bot_token"].strip() if u["tg_bot_token"] else "") or central_token
+    user_tok = decrypt_sensitive(u["tg_bot_token"]) if u["tg_bot_token"] else ""
+    effective_token = user_tok or central_token
     tg_connected = bool(effective_token and u["tg_chat_id"].strip())
 
     return {
@@ -733,25 +843,35 @@ def redeem_cashback(data: RedeemCashbackReq, request: Request, x_token: Optional
     client_ip = get_client_ip(request)
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
-    with get_db() as conn:
-        u = conn.execute("SELECT cashback_balance FROM users WHERE id = ?", (uid,)).fetchone()
-        cb = u["cashback_balance"] if u else 0
-        if cb < 1000:
-            raise HTTPException(status_code=400, detail="Keshbekni o'tkazish uchun kamida 1 000 so'm yig'ilishi kerak")
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            u = conn.execute("SELECT cashback_balance FROM users WHERE id = ?", (uid,)).fetchone()
+            cb = u["cashback_balance"] if u else 0
+            if cb < 1000:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Keshbekni o'tkazish uchun kamida 1 000 so'm yig'ilishi kerak")
 
-        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.card_id, uid)).fetchone()
-        if not c:
-            raise HTTPException(status_code=404, detail="Karta topilmadi")
-        if c["frozen"]:
-            raise HTTPException(status_code=400, detail="Muzlatilgan kartaga keshbek o'tkazib bo'lmaydi")
+            c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.card_id, uid)).fetchone()
+            if not c:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="Karta topilmadi")
+            if c["frozen"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Muzlatilgan kartaga keshbek o'tkazib bo'lmaydi")
 
-        conn.execute("UPDATE users SET cashback_balance = 0 WHERE id = ?", (uid,))
-        conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (cb, data.card_id))
-        conn.execute(
-            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'in', 'cashback', 'Jamg''arilgan keshbek o''tkazildi', ?, ?, ?)""",
-            (uid, c["bank"], cb, now_str),
-        )
+            conn.execute("UPDATE users SET cashback_balance = 0 WHERE id = ?", (uid,))
+            conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (cb, data.card_id))
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'in', 'cashback', 'Jamg''arilgan keshbek o''tkazildi', ?, ?, ?)""",
+                (uid, c["bank"], cb, now_str),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     log_audit(uid, "Keshbek kartaga o'tkazildi", f"+{format_balance(cb)} -> {c['bank']}", client_ip, "success")
     return {"ok": True, "redeemed": cb}
@@ -772,26 +892,35 @@ def add_card(data: AddCardReq, request: Request, x_token: Optional[str] = Header
     safe_type = sanitize_text(data.card_type, 20) or "Humo"
     allowed_themes = {"blue", "emerald", "indigo", "amber", "dark"}
     theme = data.theme if data.theme in allowed_themes else "blue"
+    c_hash = blind_index_hash(digits)
 
-    with get_db() as conn:
-        dup = conn.execute("SELECT id FROM user_cards WHERE card_digits = ?", (digits,)).fetchone()
-        if dup:
-            raise HTTPException(status_code=400, detail="Bu karta raqami tizimda allaqachon mavjud")
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            dup = conn.execute("SELECT id FROM user_cards WHERE card_hash = ?", (c_hash,)).fetchone()
+            if dup:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Bu karta raqami tizimda allaqachon mavjud")
 
-        conn.execute(
-            """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_masked, balance, theme, frozen)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
-            (uid, safe_bank, safe_type, digits, format_card_mask(digits), data.initial_balance, theme),
-        )
-        if data.initial_balance > 0:
-            now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
             conn.execute(
-                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-                   VALUES (?, 'in', 'topup', 'Karta qo''shildi (Boshlang''ich balans)', ?, ?, ?)""",
-                (uid, safe_bank, data.initial_balance, now_str),
+                """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_encrypted, card_hash, card_masked, balance, theme, frozen)
+                   VALUES (?, ?, ?, 'ENCRYPTED', ?, ?, ?, ?, ?, 0)""",
+                (uid, safe_bank, safe_type, encrypt_sensitive(digits), c_hash, format_card_mask(digits), data.initial_balance, theme),
             )
+            if data.initial_balance > 0:
+                now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+                conn.execute(
+                    """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                       VALUES (?, 'in', 'topup', 'Karta qo''shildi (Boshlang''ich balans)', ?, ?, ?)""",
+                    (uid, safe_bank, data.initial_balance, now_str),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
-    log_audit(uid, "Yangi karta ulandi", f"{safe_bank} ({format_card_mask(digits)})", client_ip, "success")
+    log_audit(uid, "Yangi karta ulandi (AES-256)", f"{safe_bank} ({format_card_mask(digits)})", client_ip, "success")
     return {"ok": True}
 
 
@@ -804,47 +933,59 @@ def topup_card(card_id: int, data: TopupReq, request: Request, x_token: Optional
         raise HTTPException(status_code=400, detail="To'ldirish summasi 1 000 dan 100 000 000 so'mgacha")
 
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
-    with get_db() as conn:
-        target = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
-        if not target:
-            raise HTTPException(status_code=404, detail="Karta topilmadi")
-        if target["frozen"]:
-            raise HTTPException(status_code=400, detail="Muzlatilgan kartani to'ldirib bo'lmaydi")
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            target = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+            if not target:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="Karta topilmadi")
+            if target["frozen"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Muzlatilgan kartani to'ldirib bo'lmaydi")
 
-        # Agar manba karta tanlangan bo'lsa — real kartadan kartaga o'tkazma bajariladi
-        if data.source_card_id:
-            if data.source_card_id == card_id:
-                raise HTTPException(status_code=400, detail="Bir xil kartadan o'ziga o'tkazib bo'lmaydi")
-            src = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.source_card_id, uid)).fetchone()
-            if not src:
-                raise HTTPException(status_code=404, detail="Manba karta topilmadi")
-            if src["frozen"]:
-                raise HTTPException(status_code=400, detail="Manba karta muzlatilgan")
-            if data.amount > src["balance"]:
-                raise HTTPException(status_code=400, detail=f"{src['bank']} kartasida mablag' yetarli emas")
+            if data.source_card_id:
+                if data.source_card_id == card_id:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="Bir xil kartadan o'ziga o'tkazib bo'lmaydi")
+                src = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (data.source_card_id, uid)).fetchone()
+                if not src:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=404, detail="Manba karta topilmadi")
+                if src["frozen"]:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail="Manba karta muzlatilgan")
+                if data.amount > src["balance"]:
+                    conn.execute("ROLLBACK")
+                    raise HTTPException(status_code=400, detail=f"{src['bank']} kartasida mablag' yetarli emas")
 
-            conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (data.amount, data.source_card_id))
+                conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (data.amount, data.source_card_id))
+                conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
+                conn.execute(
+                    """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                       VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
+                    (uid, f"O'z kartasiga o'tkazma ({target['bank']})", src["bank"], data.amount, now_str),
+                )
+                conn.execute(
+                    """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                       VALUES (?, 'in', 'topup', ?, ?, ?, ?)""",
+                    (uid, f"Kartadan to'ldirildi ({src['bank']})", target["bank"], data.amount, now_str),
+                )
+                conn.execute("COMMIT")
+                log_audit(uid, "Kartalararo to'ldirish", f"{src['bank']} -> {target['bank']}: {format_balance(data.amount)}", client_ip, "success")
+                return {"ok": True, "mode": "card_to_card"}
+
             conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-                   VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
-                (uid, f"O'z kartasiga o'tkazma ({target['bank']})", src["bank"], data.amount, now_str),
+                   VALUES (?, 'in', 'topup', 'Sinov balansi to''ldirildi', ?, ?, ?)""",
+                (uid, target["bank"], data.amount, now_str),
             )
-            conn.execute(
-                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-                   VALUES (?, 'in', 'topup', ?, ?, ?, ?)""",
-                (uid, f"Kartadan to'ldirildi ({src['bank']})", target["bank"], data.amount, now_str),
-            )
-            log_audit(uid, "Kartalararo to'ldirish", f"{src['bank']} -> {target['bank']}: {format_balance(data.amount)}", client_ip, "success")
-            return {"ok": True, "mode": "card_to_card"}
-
-        # Sinov (Demo) to'ldirish
-        conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (data.amount, card_id))
-        conn.execute(
-            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'in', 'topup', 'Sinov balansi to''ldirildi', ?, ?, ?)""",
-            (uid, target["bank"], data.amount, now_str),
-        )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     log_audit(uid, "Sinov hisob to'ldirildi", f"{target['bank']}: +{format_balance(data.amount)}", client_ip, "info")
     return {"ok": True, "mode": "demo"}
@@ -883,58 +1024,69 @@ def delete_card(card_id: int, request: Request, x_token: Optional[str] = Header(
     return {"ok": True}
 
 
-# --- O'tkazmalar (P2P) va To'lovlar (Komissiya + Keshbek) ---
+# --- O'tkazmalar (P2P) va To'lovlar (Atomar tranzaksiya + Komissiya + Keshbek) ---
 
 def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, client_ip: str):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     masked_to = format_card_mask(to_card)
+    to_hash = blind_index_hash(to_card)
     fee, cashback = calculate_transfer_economics(amount)
     total_debit = amount + fee
 
-    with get_db() as conn:
-        sender_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
-        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
-        if not c:
-            raise HTTPException(status_code=404, detail="Karta topilmadi")
-        if c["frozen"]:
-            raise HTTPException(status_code=400, detail="Muzlatilgan kartadan pul o'tkazib bo'lmaydi")
-        if total_debit > c["balance"]:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Mablag' yetarli emas (Summa + komissiya: {format_balance(total_debit)})",
-            )
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            sender_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
+            c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
+            if not c:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="Karta topilmadi")
+            if c["frozen"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Muzlatilgan kartadan pul o'tkazib bo'lmaydi")
+            if total_debit > c["balance"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Mablag' yetarli emas (Summa + komissiya: {format_balance(total_debit)})",
+                )
 
-        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
-        if cashback > 0:
-            conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
+            conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
+            if cashback > 0:
+                conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
 
-        recipient_card = conn.execute("SELECT * FROM user_cards WHERE card_digits = ?", (to_card,)).fetchone()
-        fee_note = f" • Komissiya: {format_balance(fee)}" if fee > 0 else " • 0% komissiya"
-        cb_note = f" (+{format_balance(cashback)} keshbek)" if cashback > 0 else ""
-        title_out = f"O'tkazma ({masked_to}){fee_note}{cb_note}"
+            recipient_card = conn.execute("SELECT * FROM user_cards WHERE card_hash = ?", (to_hash,)).fetchone()
+            fee_note = f" • Komissiya: {format_balance(fee)}" if fee > 0 else " • 0% komissiya"
+            cb_note = f" (+{format_balance(cashback)} keshbek)" if cashback > 0 else ""
+            title_out = f"O'tkazma ({masked_to}){fee_note}{cb_note}"
 
-        if recipient_card:
-            rec_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (recipient_card["user_id"],)).fetchone()
-            rec_name = rec_user["full_name"] if rec_user else "Mijoz"
-            title_out = f"O'tkazma: {rec_name} ({masked_to}){fee_note}{cb_note}"
-            conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (amount, recipient_card["id"]))
+            if recipient_card:
+                rec_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (recipient_card["user_id"],)).fetchone()
+                rec_name = rec_user["full_name"] if rec_user else "Mijoz"
+                title_out = f"O'tkazma: {rec_name} ({masked_to}){fee_note}{cb_note}"
+                conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (amount, recipient_card["id"]))
+                conn.execute(
+                    """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                       VALUES (?, 'in', 'transfer', ?, ?, ?, ?)""",
+                    (
+                        recipient_card["user_id"],
+                        f"Kirim: {sender_user['full_name']}",
+                        recipient_card["bank"],
+                        amount,
+                        now_str,
+                    ),
+                )
+
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-                   VALUES (?, 'in', 'transfer', ?, ?, ?, ?)""",
-                (
-                    recipient_card["user_id"],
-                    f"Kirim: {sender_user['full_name']}",
-                    recipient_card["bank"],
-                    amount,
-                    now_str,
-                ),
+                   VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
+                (uid, title_out, c["bank"], total_debit, now_str),
             )
-
-        conn.execute(
-            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'out', 'transfer', ?, ?, ?, ?)""",
-            (uid, title_out, c["bank"], total_debit, now_str),
-        )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     log_audit(
         uid,
@@ -957,25 +1109,35 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
     fee, cashback = calculate_payment_economics(category, amount)
     total_debit = amount + fee
 
-    with get_db() as conn:
-        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
-        if not c:
-            raise HTTPException(status_code=404, detail="Karta topilmadi")
-        if c["frozen"]:
-            raise HTTPException(status_code=400, detail="Muzlatilgan kartadan to'lov qilib bo'lmaydi")
-        if total_debit > c["balance"]:
-            raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
+    with tx_lock, get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (from_card_id, uid)).fetchone()
+            if not c:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=404, detail="Karta topilmadi")
+            if c["frozen"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Muzlatilgan kartadan to'lov qilib bo'lmaydi")
+            if total_debit > c["balance"]:
+                conn.execute("ROLLBACK")
+                raise HTTPException(status_code=400, detail="Kartada mablag' yetarli emas")
 
-        conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
-        if cashback > 0:
-            conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
+            conn.execute("UPDATE user_cards SET balance = balance - ? WHERE id = ?", (total_debit, from_card_id))
+            if cashback > 0:
+                conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
 
-        cb_note = f" • +{format_balance(cashback)} keshbek" if cashback > 0 else ""
-        conn.execute(
-            """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
-               VALUES (?, 'out', ?, ?, ?, ?, ?)""",
-            (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc}){cb_note}", c["bank"], total_debit, now_str),
-        )
+            cb_note = f" • +{format_balance(cashback)} keshbek" if cashback > 0 else ""
+            conn.execute(
+                """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
+                   VALUES (?, 'out', ?, ?, ?, ?, ?)""",
+                (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc}){cb_note}", c["bank"], total_debit, now_str),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
     log_audit(
         uid,
@@ -1000,7 +1162,8 @@ def create_user_otp(uid: int, reason: str, payload: dict, client_ip: str, u: sql
         "payload": payload,
     }
 
-    bot_token = (u["tg_bot_token"].strip() if u["tg_bot_token"] else "") or get_central_bot_token()
+    user_tok = decrypt_sensitive(u["tg_bot_token"]) if u["tg_bot_token"] else ""
+    bot_token = user_tok or get_central_bot_token()
     tg_msg = (
         f"🔐 YAGONA BANK — TASDIQLASH KODI (2FA)\n\n"
         f"Amal: {reason}\n"
@@ -1179,7 +1342,7 @@ def verify_otp(data: OtpVerifyReq, request: Request, x_token: Optional[str] = He
         pending_otps.pop(uid, None)
         raise HTTPException(status_code=400, detail="Kod muddati tugagan")
 
-    if data.code.strip() != otp_rec["code"]:
+    if not hmac.compare_digest(data.code.strip(), otp_rec["code"]):
         otp_rec["attempts"] += 1
         rem = 3 - otp_rec["attempts"]
         if rem <= 0:
@@ -1340,7 +1503,7 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
 
     with get_db() as conn:
         existing = conn.execute("SELECT tg_bot_token, pin_salt FROM users WHERE id = ?", (uid,)).fetchone()
-        final_token = existing["tg_bot_token"] if "..." in incoming_token else incoming_token
+        final_token = existing["tg_bot_token"] if "..." in incoming_token else encrypt_sensitive(incoming_token)
 
         conn.execute(
             """UPDATE users
