@@ -197,7 +197,7 @@ async def security_middleware(request: Request, call_next):
         "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     )
     response.headers["Permissions-Policy"] = (
-        "publickey-credentials-get=(self), publickey-credentials-create=(self)"
+        "publickey-credentials-get=(self), publickey-credentials-create=(self), camera=(self)"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -923,7 +923,7 @@ def login_user(data: LoginReq, request: Request):
     return {"ok": True, "token": token, "phone": user["phone"], "full_name": user["full_name"]}
 
 
-# --- Biometrik Autentifikatsiya (WebAuthn: Barmoq izi / FaceID) ---
+# --- Biometrik Autentifikatsiya (WebAuthn) ---
 
 @app.post("/api/biometric/register-options")
 def biometric_register_options(request: Request, x_token: Optional[str] = Header(None)):
@@ -1071,7 +1071,7 @@ def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     return {"ok": True}
 
 
-# --- Foydalanuvchi holati, Kartalar, Shablonlar va Karta egasini aniqlash ---
+# --- Foydalanuvchi holati, Kartalar, Mening QR-kodim va Shablonlar ---
 
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
@@ -1127,6 +1127,34 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         "transactions": txs,
         "orders": orders,
         "mobile_url": get_public_base_url(request),
+    }
+
+
+@app.get("/api/cards/{card_id}/qr-data")
+def get_card_qr_data(card_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        u = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
+        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
+
+    if not c or not u:
+        raise HTTPException(status_code=404, detail="Karta topilmadi")
+
+    digits = decrypt_sensitive(c["card_encrypted"]) or c["card_digits"]
+    qr_payload = f"YAGONA_PAY:{digits}"
+    qr_img = qrcode.make(qr_payload).get_image()
+    buf = io.BytesIO()
+    qr_img.save(buf, format="PNG")
+    b64_img = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    return {
+        "qr_base64": b64_img,
+        "holder": u["full_name"],
+        "bank": c["bank"],
+        "card_type": c["card_type"],
+        "card_masked": c["card_masked"],
+        "card_full": format_card_full(digits),
+        "card_digits": digits,
     }
 
 
@@ -2050,15 +2078,18 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             "reply": f"{prov} uchun to'lov oynasi ochildi. Ma'lumotlarni tekshirib tasdiqlang.",
         }
 
-    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "qr"]):
+    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat"]):
         return {"action": "tab_qr", "reply": "QR va Elektron ma'lumotnomalar bo'limi ochildi."}
+
+    if "qr" in text:
+        return {"action": "open_my_qr", "reply": "Sizning shaxsiy QR-kodingiz ochildi."}
 
     if any(w in text for w in ["oson", "katta"]):
         return {"action": "easy_mode", "reply": "Keksalar uchun Oson rejim yoqildi."}
 
     return {
         "action": "speak",
-        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', '50 ming so'm o'tkazish', 'Tungi rejim' yoki saqlangan yaqiningiz ismini ayting.",
+        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', '50 ming so'm o'tkazish', 'Mening QR kodim' yoki saqlangan yaqiningiz ismini ayting.",
     }
 
 

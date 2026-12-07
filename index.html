@@ -8,6 +8,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <style>
     :root {
       --bg: #f1f5f9;
@@ -475,7 +476,7 @@
     }
     .card-mini-btn.danger { background: rgba(0,0,0,0.3); }
 
-    /* Panels & Lists */
+    /* Panels & Transactions */
     .panel {
       background: var(--surface);
       padding: 16px;
@@ -488,14 +489,41 @@
 
     .tx-item {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 10px 0;
+      flex-direction: column;
+      padding: 11px 0;
       border-bottom: 1px solid var(--border);
-      gap: 10px;
+      gap: 7px;
       font-size: 0.86em;
     }
     .tx-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .tx-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .tx-tools {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tx-tool-btn {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 5px 9px;
+      border-radius: 8px;
+      font-size: 0.78em;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .tx-tool-btn.tg {
+      color: var(--tg);
+      border-color: rgba(0, 136, 204, 0.35);
+    }
 
     .econ-box {
       background: var(--surface-alt);
@@ -541,6 +569,39 @@
       font-weight: 700;
       cursor: pointer;
     }
+
+    /* QR Box */
+    .qr-display-box {
+      background: #ffffff;
+      padding: 16px;
+      border-radius: 18px;
+      border: 2px solid var(--primary);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      color: #0f172a;
+    }
+
+    /* Receipt Card */
+    .receipt-paper {
+      background: var(--surface-alt);
+      border: 1.5px dashed var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.88em;
+    }
+    .receipt-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    .receipt-row:last-child { border-bottom: none; padding-bottom: 0; }
 
     /* Floating Voice AI Button */
     .floating-ai-btn {
@@ -770,8 +831,8 @@
         <div class="quick-grid">
           <button class="quick-item" onclick="switchTab('transfer')"><span class="ico">💸</span>O‘tkazma</button>
           <button class="quick-item" onclick="switchTab('payments')"><span class="ico">🧾</span>To‘lovlar</button>
+          <button class="quick-item" onclick="openMyQrModal()"><span class="ico">📲</span>Mening QR</button>
           <button class="quick-item" onclick="openAddCardModal()"><span class="ico">💳</span>+ Karta</button>
-          <button class="quick-item" onclick="openVoiceModal()"><span class="ico">🎙️</span>AI Bankir</button>
         </div>
       </div>
 
@@ -791,7 +852,10 @@
       <div id="cardsList" style="display: flex; flex-direction: column; gap: 12px;"></div>
 
       <div class="panel">
-        <div class="section-title">So‘nggi amaliyotlar</div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="section-title">So‘nggi amaliyotlar (Cheklar)</div>
+          <span style="font-size: 0.74em; color: var(--muted);">🔊 O‘qish • ✈️ Telegram</span>
+        </div>
         <div id="txList"></div>
       </div>
     </div>
@@ -811,7 +875,10 @@
         <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan:</label>
         <select id="txFromCard"></select>
 
-        <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta (16 raqam):</label>
+          <button type="button" class="btn btn-outline btn-sm" onclick="openMyQrModal('scan')">📷 QR Skaner</button>
+        </div>
         <input type="text" id="txToCard" maxlength="19" placeholder="8600 0000 0000 0000" oninput="onTransferCardInput(this)" />
 
         <div class="lookup-badge" id="txLookupBadge">
@@ -891,6 +958,14 @@
     <!-- 4. QR VA ELEKTRON HUJJATLAR BO'LIMI -->
     <div class="tab-view" id="view-qr">
       <div class="panel">
+        <div class="section-title">📲 Mening QR-kodim (Pul qabul qilish)</div>
+        <p style="font-size: 0.84em; color: var(--muted);">
+          Karta raqamini aytib o‘tirmasdan QR-kodni ko‘rsating yoki Telegram orqali yuboring.
+        </p>
+        <button class="btn btn-primary" onclick="openMyQrModal('my')">📲 Mening QR-kodimni ochish</button>
+      </div>
+
+      <div class="panel">
         <div class="section-title">📄 QR-kodli Elektron Ma'lumotnoma</div>
         <p style="font-size: 0.84em; color: var(--muted);">
           Bank va pensiya hisoblari holati yoki kredit qarzdorligi yo‘qligi haqida rasmiy QR-kodli PDF hujjat yuklab oling.
@@ -900,7 +975,7 @@
           <option value="Pensiya va bank hisob raqami rekviziti">Pensiya va bank hisob raqami rekviziti</option>
         </select>
         <input type="text" id="certHolderInput" placeholder="F.I.Sh." />
-        <button class="btn btn-primary" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
+        <button class="btn btn-outline" id="downloadCertBtn" onclick="downloadPdfCert()">PDF va QR-kod yaratish</button>
         <div id="certResultBox" style="display:none; padding:12px; background:rgba(22,163,74,0.12); border-radius:12px; font-size:0.85em;">
           <strong style="color:var(--success);">PDF tayyor!</strong><br/>
           QR-kodni tekshirish: <a id="certVerifyLink" href="#" target="_blank" style="font-weight:700; color:var(--primary);">Havolani ochish</a>
@@ -1001,6 +1076,73 @@
     <button class="nav-btn" id="nav-qr" onclick="switchTab('qr')"><span class="nav-ico">📄</span>Hujjat/QR</button>
     <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
   </nav>
+
+  <!-- Mening QR-kodim & QR Skaner modali -->
+  <div class="modal-backdrop" id="myQrModal">
+    <div class="modal">
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="qrTabMyBtn" onclick="switchQrModalTab('my')">📲 Mening QR-kodim</button>
+        <button type="button" class="auth-tab" id="qrTabScanBtn" onclick="switchQrModalTab('scan')">📷 QR Skaner</button>
+      </div>
+
+      <!-- Mening QR tab -->
+      <div id="qrMySection" style="display:flex; flex-direction:column; gap:10px;">
+        <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartaga pul qabul qilasiz:</label>
+        <select id="qrCardSelect" onchange="renderMyQrCode()"></select>
+
+        <div class="qr-display-box">
+          <div id="qrCodeCanvas" style="padding: 6px; background: #fff;"></div>
+          <strong id="qrCardHolderText" style="font-size: 0.95em;"></strong>
+          <div id="qrCardNumberText" style="font-family: monospace; font-size: 0.95em; font-weight: 700;"></div>
+        </div>
+
+        <button type="button" class="btn btn-outline btn-sm" style="width:100%;" onclick="copyQrCardDigits()">
+          📋 Karta raqamini nusxalash
+        </button>
+        <button type="button" class="btn btn-tg" onclick="shareMyQrToTelegram()">
+          ✈️ QR-havola va kartani Telegramga yuborish
+        </button>
+      </div>
+
+      <!-- QR Skaner tab -->
+      <div id="qrScanSection" style="display:none; flex-direction:column; gap:10px;">
+        <p style="font-size: 0.84em; color: var(--muted);">
+          Boshqa foydalanuvchining QR-kodini telefon kamerasi orqali o‘qing yoki QR havolasini pastga joylashtiring:
+        </p>
+        <video id="qrVideoPreview" playsinline style="width:100%; border-radius:14px; background:#000; display:none;"></video>
+        <button type="button" class="btn btn-primary" id="startQrCamBtn" onclick="startQrCameraScan()">
+          📷 Kamerani yoqish va skanerlash
+        </button>
+        <input type="text" id="qrManualLinkInput" placeholder="Yoki QR havola / 16 xonali karta raqamini kiriting" />
+        <button type="button" class="btn btn-success btn-sm" style="width:100%;" onclick="applyManualQrInput()">
+          O‘tkazma oynasiga o‘tish
+        </button>
+        <div class="error-text" id="qrScanError"></div>
+      </div>
+
+      <button class="btn" style="background:var(--chip-bg); color:var(--text);" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
+  <!-- Elektron Chek (Kvitansiya) modali -->
+  <div class="modal-backdrop" id="receiptModal">
+    <div class="modal">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>🧾 Elektron Kvitansiya</h3>
+        <span style="background:rgba(22,163,74,0.14); color:var(--success); padding:4px 9px; border-radius:10px; font-size:0.78em; font-weight:700;">✅ Tasdiqlangan</span>
+      </div>
+
+      <div class="receipt-paper" id="receiptPaperBody"></div>
+
+      <button type="button" class="btn btn-voice" onclick="speakActiveReceipt()">
+        🔊 Chekni ovozda o‘qib berish
+      </button>
+      <button type="button" class="btn btn-tg" onclick="shareActiveReceiptToTelegram()">
+        ✈️ Chekni Telegramga yuborish
+      </button>
+      <button class="btn" style="background:var(--chip-bg); color:var(--text);" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
 
   <!-- Yaqinlarim / Shablon qo'shish modali -->
   <div class="modal-backdrop" id="addTemplateModal">
@@ -1168,6 +1310,13 @@
     let topupTargetCardId = null;
     let lastSpokenUzbek = "";
     let lookupDebounceTimer = null;
+    let activeReceiptData = null;
+    let qrCamStream = null;
+
+    // QR havola orqali kirilganda (?to_card=...&amount=...) avtomatik o'tkazma ma'lumotini saqlash
+    const urlParams = new URLSearchParams(window.location.search);
+    const incomingQrCard = (urlParams.get("to_card") || "").replace(/\D/g, "");
+    const incomingQrAmount = parseInt(urlParams.get("amount") || "0", 10) || 0;
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -1314,10 +1463,9 @@
       submitLogin();
     }
 
-    // Mahalliy barmoq izi / FaceID sensori (Google Password Manager passkey oynasisiz)
     async function registerBiometric() {
       if (!window.PublicKeyCredential || !navigator.credentials) {
-        return alert("Qurilmangiz yoki brauzeringiz barmoq izini qo'llab-quvvatlamaydi (Chrome yoki ilova ikonkasidan oching).");
+        return alert("Qurilmangiz yoki brauzeringiz barmoq izini qo'llab-quvvatlamaydi.");
       }
       try {
         const opts = await apiFetch("/api/biometric/register-options", { method: "POST" });
@@ -1531,6 +1679,16 @@
 
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("floatingAiBtn").classList.remove("hidden");
+
+      // Agar QR-kod havolasi orqali kirilgan bo'lsa, o'tkazma oynasini darhol to'ldirish
+      if (incomingQrCard.length === 16) {
+        switchTab("transfer");
+        const toEl = document.getElementById("txToCard");
+        toEl.value = incomingQrCard;
+        onTransferCardInput(toEl);
+        if (incomingQrAmount > 0) setTxAmount(incomingQrAmount);
+        window.history.replaceState({}, document.title, "/");
+      }
     }
 
     async function submitLogin() {
@@ -1722,15 +1880,22 @@
       if (state.transactions.length === 0) {
         txEl.innerHTML = `<div style="font-size:0.85em; color:var(--muted);">Amaliyotlar tarixi bo‘sh</div>`;
       } else {
-        txEl.innerHTML = state.transactions.map(t => `
+        txEl.innerHTML = state.transactions.map((t, idx) => `
           <div class="tx-item">
-            <div>
-              <strong>${t.title}</strong><br/>
-              <span style="font-size:0.82em; color:var(--muted);">${t.card_info} • ${t.created_at}</span>
+            <div class="tx-top">
+              <div>
+                <strong>${t.title}</strong><br/>
+                <span style="font-size:0.82em; color:var(--muted);">${t.card_info} • ${t.created_at}</span>
+              </div>
+              <strong style="color:${t.tx_type === 'in' ? 'var(--success)' : 'var(--danger)'}; white-space:nowrap;">
+                ${t.tx_type === 'in' ? '+' : '-'} ${fmtSum(t.amount)}
+              </strong>
             </div>
-            <strong style="color:${t.tx_type === 'in' ? 'var(--success)' : 'var(--danger)'}; white-space:nowrap;">
-              ${t.tx_type === 'in' ? '+' : '-'} ${fmtSum(t.amount)}
-            </strong>
+            <div class="tx-tools">
+              <button type="button" class="tx-tool-btn" onclick="openTxReceipt(${idx})">🧾 Chek</button>
+              <button type="button" class="tx-tool-btn" onclick="speakTxByIndex(${idx})">🔊 O‘qib berish</button>
+              <button type="button" class="tx-tool-btn tg" onclick="shareTxByIndex(${idx})">✈️ Telegramga yuborish</button>
+            </div>
           </div>
         `).join("");
       }
@@ -1752,6 +1917,247 @@
       document.getElementById("certHolderInput").value = u.full_name || "";
     }
 
+    // --- 3-BOSQICH: Chekni o'qib berish va 1 bosishda Telegramga ulashish ---
+    function buildTxSpokenText(t) {
+      const dir = t.tx_type === "in" ? "Kirim amaliyoti." : "Chiqim amaliyoti.";
+      const cleanTitle = t.title.replace(/•/g, ",").replace(/\(/g, "").replace(/\)/g, "");
+      return `${dir} ${cleanTitle}. Karta: ${t.card_info}. Summa: ${t.amount} so'm.`;
+    }
+
+    function buildTxTelegramText(t) {
+      const sign = t.tx_type === "in" ? "+" : "-";
+      return (
+        `🧾 YAGONA BANK — ELEKTRON KVITANSIYA\n\n` +
+        `Amaliyot: ${t.title}\n` +
+        `Karta: ${t.card_info}\n` +
+        `Summa: ${sign} ${fmtSum(t.amount)}\n` +
+        `Vaqt: ${t.created_at}\n` +
+        `Holati: ✅ Muvaffaqiyatli bajarildi`
+      );
+    }
+
+    function speakTxByIndex(idx) {
+      const t = state.transactions[idx];
+      if (!t) return;
+      speakUzbek(buildTxSpokenText(t));
+    }
+
+    function shareTextToTelegram(text) {
+      const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(window.location.origin)}&text=${encodeURIComponent(text)}`;
+      if (tgWebApp && typeof tgWebApp.openTelegramLink === "function") {
+        tgWebApp.openTelegramLink(shareUrl);
+      } else {
+        window.open(shareUrl, "_blank");
+      }
+    }
+
+    function shareTxByIndex(idx) {
+      const t = state.transactions[idx];
+      if (!t) return;
+      shareTextToTelegram(buildTxTelegramText(t));
+    }
+
+    function openReceiptModal(receiptObj) {
+      activeReceiptData = receiptObj;
+      const bodyEl = document.getElementById("receiptPaperBody");
+      bodyEl.innerHTML = receiptObj.rows.map(r => `
+        <div class="receipt-row">
+          <span style="color: var(--muted);">${r.label}:</span>
+          <strong style="text-align: right; color: ${r.color || 'var(--text)'};">${r.value}</strong>
+        </div>
+      `).join("");
+      document.getElementById("receiptModal").classList.add("open");
+    }
+
+    function openTxReceipt(idx) {
+      const t = state.transactions[idx];
+      if (!t) return;
+      const sign = t.tx_type === "in" ? "+" : "-";
+      openReceiptModal({
+        rows: [
+          { label: "Amaliyot", value: t.title },
+          { label: "Karta", value: t.card_info },
+          { label: "Summa", value: `${sign} ${fmtSum(t.amount)}`, color: t.tx_type === "in" ? "var(--success)" : "var(--danger)" },
+          { label: "Vaqt", value: t.created_at }
+        ],
+        spokenText: buildTxSpokenText(t),
+        telegramText: buildTxTelegramText(t)
+      });
+    }
+
+    function speakActiveReceipt() {
+      if (activeReceiptData && activeReceiptData.spokenText) {
+        speakUzbek(activeReceiptData.spokenText);
+      }
+    }
+
+    function shareActiveReceiptToTelegram() {
+      if (activeReceiptData && activeReceiptData.telegramText) {
+        shareTextToTelegram(activeReceiptData.telegramText);
+      }
+    }
+
+    // --- 3-BOSQICH: Mening QR-kodim va QR Skaner ---
+    function openMyQrModal(mode = "my") {
+      const sel = document.getElementById("qrCardSelect");
+      sel.innerHTML = state.cards.map(c =>
+        `<option value="${c.id}">${c.bank} (${c.card_masked})</option>`
+      ).join("");
+      switchQrModalTab(mode);
+      renderMyQrCode();
+      document.getElementById("myQrModal").classList.add("open");
+    }
+
+    function switchQrModalTab(mode) {
+      document.getElementById("qrTabMyBtn").classList.toggle("active", mode === "my");
+      document.getElementById("qrTabScanBtn").classList.toggle("active", mode === "scan");
+      document.getElementById("qrMySection").style.display = mode === "my" ? "flex" : "none";
+      document.getElementById("qrScanSection").style.display = mode === "scan" ? "flex" : "none";
+      if (mode !== "scan") stopQrCameraScan();
+    }
+
+    function renderMyQrCode() {
+      const sel = document.getElementById("qrCardSelect");
+      const cardId = parseInt(sel.value, 10);
+      const card = state.cards.find(c => c.id === cardId) || state.cards[0];
+      const box = document.getElementById("qrCodeCanvas");
+      box.innerHTML = "";
+
+      if (!card) {
+        document.getElementById("qrCardHolderText").textContent = "Karta topilmadi";
+        document.getElementById("qrCardNumberText").textContent = "";
+        return;
+      }
+
+      document.getElementById("qrCardHolderText").textContent = `${state.user.full_name} • ${card.bank}`;
+      document.getElementById("qrCardNumberText").textContent = card.card_full;
+
+      const qrPayUrl = `${window.location.origin}/?to_card=${card.card_digits}`;
+      if (window.QRCode) {
+        new QRCode(box, {
+          text: qrPayUrl,
+          width: 190,
+          height: 190,
+          colorDark: "#0f172a",
+          colorLight: "#ffffff",
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } else {
+        box.innerHTML = `<div style="padding:16px; font-weight:700;">${card.card_full}</div>`;
+      }
+    }
+
+    function copyQrCardDigits() {
+      const sel = document.getElementById("qrCardSelect");
+      const cardId = parseInt(sel.value, 10);
+      const card = state.cards.find(c => c.id === cardId) || state.cards[0];
+      if (card) copyCardNumber(card.card_digits);
+    }
+
+    function shareMyQrToTelegram() {
+      const sel = document.getElementById("qrCardSelect");
+      const cardId = parseInt(sel.value, 10);
+      const card = state.cards.find(c => c.id === cardId) || state.cards[0];
+      if (!card) return;
+
+      const payLink = `${window.location.origin}/?to_card=${card.card_digits}`;
+      const msg =
+        `💳 YAGONA BANK — O'TKAZMA UCHUN REKVIZIT\n\n` +
+        `Qabul qiluvchi: ${state.user.full_name}\n` +
+        `Bank: ${card.bank} (${card.card_type})\n` +
+        `Karta raqami: ${card.card_full}\n\n` +
+        `Tezkor o'tkazma havolasi: ${payLink}`;
+      shareTextToTelegram(msg);
+    }
+
+    function stopQrCameraScan() {
+      if (qrCamStream) {
+        qrCamStream.getTracks().forEach(tr => tr.stop());
+        qrCamStream = null;
+      }
+      const vid = document.getElementById("qrVideoPreview");
+      if (vid) vid.style.display = "none";
+    }
+
+    async function startQrCameraScan() {
+      const errEl = document.getElementById("qrScanError");
+      errEl.textContent = "";
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        errEl.textContent = "Kamera ruxsati mavjud emas. Pastdagi katakka karta raqamini kiriting.";
+        return;
+      }
+
+      try {
+        qrCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+        const vid = document.getElementById("qrVideoPreview");
+        vid.srcObject = qrCamStream;
+        vid.style.display = "block";
+        await vid.play();
+
+        if (!("BarcodeDetector" in window)) {
+          errEl.textContent = "Brauzer avtomatik QR o'qishni qo'llamaydi. QR havolani pastga joylashtiring.";
+          return;
+        }
+
+        const detector = new BarcodeDetector({ formats: ["qr_code"] });
+        const scanLoop = async () => {
+          if (!qrCamStream) return;
+          try {
+            const codes = await detector.detect(vid);
+            if (codes.length > 0 && codes[0].rawValue) {
+              stopQrCameraScan();
+              processScannedQrPayload(codes[0].rawValue);
+              return;
+            }
+          } catch (e) {}
+          requestAnimationFrame(scanLoop);
+        };
+        requestAnimationFrame(scanLoop);
+      } catch (err) {
+        errEl.textContent = "Kamerani ochib bo'lmadi: " + err.message;
+      }
+    }
+
+    function applyManualQrInput() {
+      const val = document.getElementById("qrManualLinkInput").value.trim();
+      if (!val) return;
+      processScannedQrPayload(val);
+    }
+
+    function processScannedQrPayload(raw) {
+      const errEl = document.getElementById("qrScanError");
+      let cardDigits = "";
+      let amount = 0;
+
+      try {
+        if (raw.includes("to_card=")) {
+          const u = new URL(raw);
+          cardDigits = (u.searchParams.get("to_card") || "").replace(/\D/g, "");
+          amount = parseInt(u.searchParams.get("amount") || "0", 10) || 0;
+        }
+      } catch (e) {}
+
+      if (!cardDigits) {
+        const match = raw.replace(/\s+/g, "").match(/\d{16}/);
+        if (match) cardDigits = match[0];
+      }
+
+      if (cardDigits.length !== 16) {
+        errEl.textContent = "QR-kod ichida 16 xonali karta raqami topilmadi.";
+        return;
+      }
+
+      closeModals();
+      switchTab("transfer");
+      const toEl = document.getElementById("txToCard");
+      toEl.value = cardDigits;
+      onTransferCardInput(toEl);
+      if (amount > 0) setTxAmount(amount);
+      speakUzbek("QR-kod o'qildi. O'tkazma oynasi to'ldirildi.");
+    }
+
+    // --- Yaqinlarim / Shablon funksiyalari ---
     function openAddTemplateModal(prefill = {}) {
       document.getElementById("tplError").textContent = "";
       document.getElementById("tplAliasInput").value = prefill.alias || "";
@@ -2050,6 +2456,8 @@
       const errEl = document.getElementById("txError");
       errEl.textContent = "";
 
+      const fromCardObj = state.cards.find(c => c.id === from_card_id);
+
       try {
         const res = await apiFetch("/api/transfer/initiate", {
           method: "POST",
@@ -2063,7 +2471,26 @@
           await loadState();
           switchTab("home");
           speakUzbek(`O'tkazma bajarildi. Sizga ${res.cashback} so'm keshbek berildi.`);
-          alert(`O‘tkazma muvaffaqiyatli bajarildi!\nKomissiya: ${fmtSum(res.fee)}\nKeshbek: +${fmtSum(res.cashback)}`);
+
+          openReceiptModal({
+            rows: [
+              { label: "Amaliyot turi", value: "Kartadan kartaga o‘tkazma" },
+              { label: "Qaysi kartadan", value: fromCardObj ? fromCardObj.bank : "Karta" },
+              { label: "Qabul qiluvchi", value: to_card },
+              { label: "Summa", value: fmtSum(amount), color: "var(--danger)" },
+              { label: "Komissiya", value: fmtSum(res.fee) },
+              { label: "Keshbek", value: "+" + fmtSum(res.cashback), color: "var(--success)" }
+            ],
+            spokenText: `O'tkazma muvaffaqiyatli bajarildi. Summa: ${amount} so'm. Sizga ${res.cashback} so'm keshbek berildi.`,
+            telegramText:
+              `🧾 YAGONA BANK — O'TKAZMA KVITANSIYASI\n\n` +
+              `Kartadan: ${fromCardObj ? fromCardObj.bank : "Karta"}\n` +
+              `Qabul qiluvchi: ${to_card}\n` +
+              `Summa: ${fmtSum(amount)}\n` +
+              `Komissiya: ${fmtSum(res.fee)}\n` +
+              `Keshbek: +${fmtSum(res.cashback)}\n` +
+              `Holati: ✅ Muvaffaqiyatli`
+          });
           return;
         }
         showOtpModal(res);
@@ -2090,6 +2517,8 @@
       const errEl = document.getElementById("payError");
       errEl.textContent = "";
 
+      const fromCardObj = state.cards.find(c => c.id === from_card_id);
+
       try {
         const res = await apiFetch("/api/pay", {
           method: "POST",
@@ -2102,7 +2531,26 @@
           await loadState();
           switchTab("home");
           speakUzbek(`To'lov bajarildi. Sizga ${res.cashback} so'm keshbek berildi.`);
-          alert(`To‘lov muvaffaqiyatli bajarildi!\nKomissiya: 0 so‘m\nKeshbek: +${fmtSum(res.cashback)}`);
+
+          openReceiptModal({
+            rows: [
+              { label: "Xizmat", value: provider },
+              { label: "Hisob raqam", value: account },
+              { label: "Kartadan", value: fromCardObj ? fromCardObj.bank : "Karta" },
+              { label: "Summa", value: fmtSum(amount), color: "var(--danger)" },
+              { label: "Komissiya", value: "0 so‘m" },
+              { label: "Keshbek", value: "+" + fmtSum(res.cashback), color: "var(--success)" }
+            ],
+            spokenText: `${provider} uchun ${amount} so'm to'lov bajarildi. Sizga ${res.cashback} so'm keshbek berildi.`,
+            telegramText:
+              `🧾 YAGONA BANK — TO'LOV KVITANSIYASI\n\n` +
+              `Xizmat: ${provider}\n` +
+              `Hisob raqam: ${account}\n` +
+              `Summa: ${fmtSum(amount)}\n` +
+              `Komissiya: 0 so'm\n` +
+              `Keshbek: +${fmtSum(res.cashback)}\n` +
+              `Holati: ✅ Muvaffaqiyatli`
+          });
           return;
         }
         showOtpModal(res);
@@ -2133,7 +2581,11 @@
         await loadState();
         switchTab("home");
         speakUzbek("Tasdiqlandi va amal bajarildi.");
-        alert("Tasdiqlandi va bajarildi!");
+        if (state.transactions && state.transactions.length > 0) {
+          openTxReceipt(0);
+        } else {
+          alert("Tasdiqlandi va bajarildi!");
+        }
       } catch (err) {
         document.getElementById("otpError").textContent = err.message;
       }
@@ -2374,6 +2826,7 @@
     }
 
     function closeModals() {
+      stopQrCameraScan();
       document.querySelectorAll(".modal-backdrop").forEach(m => m.classList.remove("open"));
     }
   </script>
