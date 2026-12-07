@@ -272,6 +272,89 @@
     }
     .quick-item span.ico { font-size: 1.35em; }
 
+    /* Yaqinlarim & Templates Strip */
+    .templates-strip {
+      display: flex;
+      gap: 10px;
+      overflow-x: auto;
+      padding: 2px 0 6px 0;
+      scrollbar-width: none;
+    }
+    .templates-strip::-webkit-scrollbar { display: none; }
+    .tpl-card {
+      flex: 0 0 auto;
+      min-width: 88px;
+      max-width: 112px;
+      background: var(--surface);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      padding: 10px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      position: relative;
+      text-align: center;
+    }
+    .tpl-card.add-new {
+      border-style: dashed;
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .tpl-ico {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: var(--surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.3em;
+    }
+    .tpl-name {
+      font-size: 0.76em;
+      font-weight: 700;
+      width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .tpl-del {
+      position: absolute;
+      top: 3px;
+      right: 5px;
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 0.75em;
+      cursor: pointer;
+    }
+
+    /* Card Lookup Badge */
+    .lookup-badge {
+      padding: 9px 12px;
+      border-radius: 11px;
+      font-size: 0.83em;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .lookup-badge.known {
+      display: flex;
+      background: rgba(22, 163, 74, 0.14);
+      border: 1px solid #16a34a;
+      color: #16a34a;
+    }
+    .lookup-badge.info {
+      display: flex;
+      background: rgba(59, 130, 246, 0.12);
+      border: 1px solid #3b82f6;
+      color: var(--primary);
+    }
+
     /* Visual Bank Cards */
     .cards-header { display: flex; justify-content: space-between; align-items: center; }
     .section-title { font-size: 1.02em; font-weight: 800; }
@@ -547,7 +630,7 @@
         </button>
       </div>
 
-      <!-- Register Form (Faqat birinchi marta ochilganda ko'rinadi) -->
+      <!-- Register Form -->
       <div id="registerForm" style="display: none; flex-direction: column; gap: 10px;">
         <label style="font-size: 0.82em; font-weight: 700;">Ism va familiyangiz (F.I.Sh.):</label>
         <input type="text" id="regName" placeholder="Masalan: Karimov Dilshod" />
@@ -600,6 +683,15 @@
         </div>
       </div>
 
+      <!-- Yaqinlarim va Saqlangan Shablonlar -->
+      <div>
+        <div class="cards-header" style="margin-bottom: 6px;">
+          <span class="section-title">⭐ Yaqinlarim va Shablonlar</span>
+          <span style="font-size: 0.75em; color: var(--muted);">1 bosishda to‘ldirish</span>
+        </div>
+        <div class="templates-strip" id="templatesStrip"></div>
+      </div>
+
       <div class="cards-header">
         <span class="section-title">Mening kartalarim</span>
         <button class="btn btn-primary btn-sm" onclick="openAddCardModal()">+ Karta qo‘shish</button>
@@ -615,7 +707,11 @@
     <!-- 2. O'TKAZMALAR BO'LIMI -->
     <div class="tab-view" id="view-transfer">
       <div class="panel">
-        <div class="section-title">💸 Kartadan kartaga o‘tkazma (P2P)</div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="section-title">💸 Kartadan kartaga o‘tkazma</div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="openSaveTransferTemplate()">⭐ Yaqinlarimga saqlash</button>
+        </div>
+
         <div id="limitBanner" style="background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; padding: 10px; border-radius: 10px; font-size: 0.82em;">
           Himoya limiti yuklanmoqda...
         </div>
@@ -624,7 +720,13 @@
         <select id="txFromCard"></select>
 
         <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
-        <input type="text" id="txToCard" maxlength="19" placeholder="8600 0000 0000 0000" oninput="formatCardInput(this)" />
+        <input type="text" id="txToCard" maxlength="19" placeholder="8600 0000 0000 0000" oninput="onTransferCardInput(this)" />
+
+        <!-- Avtomatik bank va qabul qiluvchi ismi ko'rsatkichi -->
+        <div class="lookup-badge" id="txLookupBadge">
+          <span id="txLookupOwner"></span>
+          <span id="txLookupBank" style="font-size: 0.86em; opacity: 0.9;"></span>
+        </div>
 
         <label style="font-size: 0.82em; font-weight: 700;">Summa (so‘m):</label>
         <input type="number" id="txAmount" placeholder="Masalan: 150000" oninput="updateTransferPreview()" />
@@ -649,7 +751,11 @@
     <!-- 3. TO'LOVLAR BO'LIMI -->
     <div class="tab-view" id="view-payments">
       <div class="panel">
-        <div class="section-title">🧾 Xizmatlar va Kommunal to‘lovlar</div>
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="section-title">🧾 Xizmatlar va Kommunal</div>
+          <button type="button" class="btn btn-outline btn-sm" onclick="openSavePayTemplate()">⭐ Shablon saqlash</button>
+        </div>
+
         <div class="service-grid" id="serviceGrid">
           <button type="button" class="service-tile active" id="srv-mobile" onclick="selectService('mobile', ['Uzmobile', 'Beeline', 'Ucell', 'Mobiuz'], 'Telefon raqami (+998...)', this)">
             <strong>📱 Mobil aloqa</strong>
@@ -792,6 +898,57 @@
     <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
   </nav>
 
+  <!-- Yaqinlarim / Shablon qo'shish modali -->
+  <div class="modal-backdrop" id="addTemplateModal">
+    <div class="modal">
+      <h3>⭐ Yaqinlarim / Shablon qo‘shish</h3>
+      <label style="font-size: 0.82em; font-weight: 700;">Kim uchun (qisqa nom):</label>
+      <input type="text" id="tplAliasInput" placeholder="Masalan: O'g'lim, Onam, Uy sveti" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">Belgi (Ikonka):</label>
+      <select id="tplIconSelect">
+        <option value="👨‍👦">👨‍👦 O'g'lim / Farzandim</option>
+        <option value="👩">👩 Onam / Ayolim</option>
+        <option value="👴">👴 Otam / Bobom</option>
+        <option value="👤">👤 Yaqin tanish</option>
+        <option value="⚡">⚡ Elektr / Kommunal</option>
+        <option value="📱">📱 Telefon raqam</option>
+      </select>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Turi:</label>
+      <select id="tplTypeSelect" onchange="toggleTplFields()">
+        <option value="transfer">💸 Kartaga pul o‘tkazish</option>
+        <option value="pay">🧾 Kommunal / Mobil to‘lov</option>
+      </select>
+
+      <div id="tplTransferFields" style="display:flex; flex-direction:column; gap:8px;">
+        <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami:</label>
+        <input type="text" id="tplCardInput" maxlength="19" placeholder="8600 0000 0000 0000" oninput="formatCardInput(this)" />
+      </div>
+
+      <div id="tplPayFields" style="display:none; flex-direction:column; gap:8px;">
+        <label style="font-size: 0.82em; font-weight: 700;">Xizmat turi:</label>
+        <select id="tplPayCategory">
+          <option value="mobile">Mobil aloqa</option>
+          <option value="electric">Elektr energiyasi</option>
+          <option value="gas">Tabiiy gaz</option>
+          <option value="internet">Internet</option>
+        </select>
+        <label style="font-size: 0.82em; font-weight: 700;">Provayder:</label>
+        <input type="text" id="tplPayProvider" placeholder="Masalan: Uzmobile yoki Hududiy elektr" />
+        <label style="font-size: 0.82em; font-weight: 700;">Hisob yoki telefon raqami:</label>
+        <input type="text" id="tplPayAccount" placeholder="+998 90 123 45 67" />
+      </div>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Odatiy summa (ixtiyoriy, so‘m):</label>
+      <input type="number" id="tplAmountInput" placeholder="Masalan: 100000" />
+
+      <div class="error-text" id="tplError"></div>
+      <button class="btn btn-primary" onclick="submitAddTemplate()">Saqlash</button>
+      <button class="btn" style="background:var(--chip-bg); color:var(--text);" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
   <!-- Karta hisobini to'ldirish modali -->
   <div class="modal-backdrop" id="topupModal">
     <div class="modal">
@@ -901,11 +1058,12 @@
 
   <script>
     let authToken = null;
-    let state = { user: {}, total_balance: 0, cards: [], transactions: [], orders: [] };
+    let state = { user: {}, total_balance: 0, cards: [], templates: [], transactions: [], orders: [] };
     let currentPayCategory = "mobile";
     let revealedCardIds = new Set();
     let topupTargetCardId = null;
     let lastSpokenUzbek = "";
+    let lookupDebounceTimer = null;
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -927,7 +1085,6 @@
       document.getElementById("themeBtn").textContent = next === "dark" ? "☀️" : "🌙";
     }
 
-    // Mahalliy PIN imzosi (server qayta ishga tushganda avtomatik sinxronlash uchun)
     async function computePinSig(phone, pin) {
       const raw = `${phone.trim()}:${pin.trim()}`;
       if (window.crypto && window.crypto.subtle) {
@@ -937,7 +1094,6 @@
       return btoa(unescape(encodeURIComponent(raw)));
     }
 
-    // Bir marta ro'yxatdan o'tgandan so'ng ism, familiya, telefon va reg oynasini yashirib, faqat PIN qoldirish
     function initAuthScreenState() {
       const isRegistered = localStorage.getItem("yb_registered") === "true";
       const savedPhone = localStorage.getItem("yb_saved_phone");
@@ -983,7 +1139,6 @@
       submitLogin();
     }
 
-    // Haqiqiy O'zbekcha Neural TTS
     function numberToUzbekWords(num) {
       if (num === 0) return "nol";
       const ones = ["", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz"];
@@ -1030,7 +1185,6 @@
       player.play().catch(() => {});
     }
 
-    // Telegram Mini App foydalanuvchisini aniqlash
     const tgWebApp = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
     let detectedTgUserId = "";
     if (tgWebApp && tgWebApp.initData) {
@@ -1197,6 +1351,23 @@
       const tgChip = document.getElementById("tgStatusChip");
       tgChip.textContent = u.tg_connected ? "✈️ Telegram 2FA" : "🛡️ 2FA";
 
+      // Yaqinlarim va Shablonlar panelini chizish
+      const tplStrip = document.getElementById("templatesStrip");
+      let tplHtml = `
+        <div class="tpl-card add-new" onclick="openAddTemplateModal()">
+          <div class="tpl-ico">➕</div>
+          <div class="tpl-name">Qo‘shish</div>
+        </div>
+      `;
+      tplHtml += (state.templates || []).map(t => `
+        <div class="tpl-card" onclick="applyTemplate(${t.id})">
+          <button type="button" class="tpl-del" onclick="event.stopPropagation(); removeTemplate(${t.id})" title="O'chirish">✕</button>
+          <div class="tpl-ico">${t.icon || "👤"}</div>
+          <div class="tpl-name">${t.alias}</div>
+        </div>
+      `).join("");
+      tplStrip.innerHTML = tplHtml;
+
       const cardsEl = document.getElementById("cardsList");
       if (state.cards.length === 0) {
         cardsEl.innerHTML = `<div class="panel" style="text-align:center; color:var(--muted);">Hali kartalar yo‘q. "+ Karta qo‘shish" tugmasini bosing.</div>`;
@@ -1273,6 +1444,158 @@
       document.getElementById("profTgToken").value = u.tg_bot_token_masked || "";
       document.getElementById("profTgChatId").value = u.tg_chat_id || "";
       document.getElementById("certHolderInput").value = u.full_name || "";
+    }
+
+    // --- Yaqinlarim / Shablon funksiyalari ---
+    function openAddTemplateModal(prefill = {}) {
+      document.getElementById("tplError").textContent = "";
+      document.getElementById("tplAliasInput").value = prefill.alias || "";
+      document.getElementById("tplTypeSelect").value = prefill.target_type || "transfer";
+      toggleTplFields();
+
+      if (prefill.target_type === "pay") {
+        document.getElementById("tplPayCategory").value = prefill.category || "mobile";
+        document.getElementById("tplPayProvider").value = prefill.provider || "";
+        document.getElementById("tplPayAccount").value = prefill.account || "";
+      } else {
+        const cardEl = document.getElementById("tplCardInput");
+        cardEl.value = prefill.card_number || "";
+        formatCardInput(cardEl);
+      }
+      document.getElementById("tplAmountInput").value = prefill.amount || "";
+      document.getElementById("addTemplateModal").classList.add("open");
+    }
+
+    function openSaveTransferTemplate() {
+      const cardVal = document.getElementById("txToCard").value.trim();
+      const amountVal = document.getElementById("txAmount").value.trim();
+      openAddTemplateModal({ target_type: "transfer", card_number: cardVal, amount: amountVal });
+    }
+
+    function openSavePayTemplate() {
+      const prov = document.getElementById("payProvider").value;
+      const acc = document.getElementById("payAccount").value.trim();
+      const amt = document.getElementById("payAmount").value.trim();
+      openAddTemplateModal({
+        target_type: "pay",
+        category: currentPayCategory,
+        provider: prov,
+        account: acc,
+        amount: amt
+      });
+    }
+
+    function toggleTplFields() {
+      const t = document.getElementById("tplTypeSelect").value;
+      document.getElementById("tplTransferFields").style.display = t === "transfer" ? "flex" : "none";
+      document.getElementById("tplPayFields").style.display = t === "pay" ? "flex" : "none";
+    }
+
+    async function submitAddTemplate() {
+      const alias = document.getElementById("tplAliasInput").value.trim();
+      const icon = document.getElementById("tplIconSelect").value;
+      const target_type = document.getElementById("tplTypeSelect").value;
+      const default_amount = parseInt(document.getElementById("tplAmountInput").value, 10) || 0;
+      const errEl = document.getElementById("tplError");
+      errEl.textContent = "";
+
+      const payload = { alias, icon, target_type, default_amount };
+      if (target_type === "transfer") {
+        payload.card_number = document.getElementById("tplCardInput").value.trim();
+      } else {
+        payload.category = document.getElementById("tplPayCategory").value;
+        payload.provider = document.getElementById("tplPayProvider").value.trim();
+        payload.account = document.getElementById("tplPayAccount").value.trim();
+      }
+
+      try {
+        await apiFetch("/api/templates/add", { method: "POST", body: JSON.stringify(payload) });
+        closeModals();
+        await loadState();
+        speakUzbek(`${alias} shablonlarga saqlandi.`);
+      } catch (err) {
+        errEl.textContent = err.message;
+      }
+    }
+
+    async function removeTemplate(tplId) {
+      if (!confirm("Ushbu shablonni o'chirmoqchimisiz?")) return;
+      try {
+        await apiFetch(`/api/templates/${tplId}`, { method: "DELETE" });
+        await loadState();
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    function applyTemplate(tplId) {
+      const tpl = (state.templates || []).find(t => t.id === tplId);
+      if (!tpl) return;
+
+      if (tpl.target_type === "transfer") {
+        switchTab("transfer");
+        const toEl = document.getElementById("txToCard");
+        toEl.value = tpl.card_digits || "";
+        onTransferCardInput(toEl);
+        if (tpl.default_amount > 0) setTxAmount(tpl.default_amount);
+        document.getElementById("txAmount").focus();
+      } else {
+        switchTab("payments");
+        if (tpl.category === "electric") selectService("electric", ["Hududiy elektr tarmoqlari"], "Shaxsiy hisob raqam", document.getElementById("srv-electric"));
+        else if (tpl.category === "gas") selectService("gas", ["Hududgazta'minot"], "Abonent hisob raqami", document.getElementById("srv-gas"));
+        else if (tpl.category === "internet") selectService("internet", ["Uzonline", "Turon Telecom", "Sarkor"], "Login yoki shartnoma", document.getElementById("srv-internet"));
+        else selectService("mobile", ["Uzmobile", "Beeline", "Ucell", "Mobiuz"], "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
+
+        if (tpl.provider) {
+          const provSel = document.getElementById("payProvider");
+          if (![...provSel.options].some(o => o.value === tpl.provider)) {
+            provSel.innerHTML += `<option>${tpl.provider}</option>`;
+          }
+          provSel.value = tpl.provider;
+        }
+        document.getElementById("payAccount").value = tpl.account || "";
+        if (tpl.default_amount > 0) {
+          document.getElementById("payAmount").value = tpl.default_amount;
+          updatePayPreview();
+        }
+        document.getElementById("payAmount").focus();
+      }
+    }
+
+    // --- Karta raqamidan bank va qabul qiluvchi ismini jonli aniqlash ---
+    function onTransferCardInput(el) {
+      formatCardInput(el);
+      const digits = el.value.replace(/\D/g, "");
+      const badge = document.getElementById("txLookupBadge");
+
+      if (digits.length < 4) {
+        badge.className = "lookup-badge";
+        return;
+      }
+
+      clearTimeout(lookupDebounceTimer);
+      lookupDebounceTimer = setTimeout(async () => {
+        try {
+          const res = await apiFetch("/api/cards/lookup", {
+            method: "POST",
+            body: JSON.stringify({ card_number: digits })
+          });
+          const ownerEl = document.getElementById("txLookupOwner");
+          const bankEl = document.getElementById("txLookupBank");
+
+          if (res.found) {
+            badge.className = "lookup-badge known";
+            ownerEl.textContent = `✅ Qabul qiluvchi: ${res.owner_masked}`;
+            bankEl.textContent = `${res.bank} • ${res.card_type}`;
+          } else if (res.bank) {
+            badge.className = "lookup-badge info";
+            ownerEl.textContent = res.owner_masked ? `💳 ${res.owner_masked}` : `🏦 ${res.bank}`;
+            bankEl.textContent = `${res.bank} • ${res.card_type}`;
+          } else {
+            badge.className = "lookup-badge";
+          }
+        } catch (e) {}
+      }, 220);
     }
 
     function openTopupModal(cardId) {
@@ -1431,6 +1754,7 @@
         if (!res.require_otp) {
           document.getElementById("txToCard").value = "";
           document.getElementById("txAmount").value = "";
+          document.getElementById("txLookupBadge").className = "lookup-badge";
           updateTransferPreview();
           await loadState();
           switchTab("home");
@@ -1712,7 +2036,7 @@
         if (res.params && res.params.to_card) {
           const el = document.getElementById("txToCard");
           el.value = res.params.to_card;
-          formatCardInput(el);
+          onTransferCardInput(el);
         }
         if (res.params && res.params.amount) {
           setTxAmount(res.params.amount);

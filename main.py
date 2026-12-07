@@ -41,6 +41,35 @@ WEAK_PINS = {
     "6666", "7777", "8888", "9999", "1234", "4321", "1212", "2026",
 }
 
+UZ_BIN_PREFIXES = {
+    "986012": ("Xalq banki", "Humo"),
+    "986001": ("Agrobank", "Humo"),
+    "986003": ("Ipoteka-bank", "Humo"),
+    "986004": ("Asakabank", "Humo"),
+    "986008": ("Hamkorbank", "Humo"),
+    "986016": ("Kapitalbank", "Humo"),
+    "986017": ("Ipak Yo'li Banki", "Humo"),
+    "986019": ("Trastbank", "Humo"),
+    "986020": ("Aloqabank", "Humo"),
+    "986023": ("Turonbank", "Humo"),
+    "986024": ("BRB (Qishloq Qurilish)", "Humo"),
+    "986026": ("Mikrokreditbank", "Humo"),
+    "986027": ("Orient Finans Bank", "Humo"),
+    "986035": ("TBC Bank / Payme", "Humo"),
+    "860049": ("Kapitalbank", "Uzcard"),
+    "860002": ("O'zmilliybank (NBU)", "Uzcard"),
+    "860003": ("SQB (Sanoat Qurilish)", "Uzcard"),
+    "860004": ("Agrobank", "Uzcard"),
+    "860005": ("Mikrokreditbank", "Uzcard"),
+    "860006": ("Xalq banki", "Uzcard"),
+    "860012": ("Ipoteka-bank", "Uzcard"),
+    "860013": ("Asakabank", "Uzcard"),
+    "860014": ("Aloqabank", "Uzcard"),
+    "860031": ("Hamkorbank", "Uzcard"),
+    "860033": ("Ipak Yo'li Banki", "Uzcard"),
+    "860057": ("Anorbank / Uzum Bank", "Uzcard"),
+}
+
 tx_lock = threading.Lock()
 active_sessions: dict[str, dict] = {}
 ip_requests: dict[str, list[float]] = defaultdict(list)
@@ -103,6 +132,30 @@ def blind_index_hash(value: str) -> str:
     return hmac.new(MASTER_KEY, clean.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def identify_card_bin(digits: str) -> tuple[str, str]:
+    d = "".join(ch for ch in digits if ch.isdigit())
+    if len(d) >= 6 and d[:6] in UZ_BIN_PREFIXES:
+        return UZ_BIN_PREFIXES[d[:6]]
+    if d.startswith("9860"):
+        return ("O'zbekiston banki", "Humo")
+    if d.startswith("8600") or d.startswith("5614"):
+        return ("O'zbekiston banki", "Uzcard")
+    if d.startswith("4"):
+        return ("Xalqaro karta", "Visa")
+    if d.startswith("5"):
+        return ("Xalqaro karta", "Mastercard")
+    return ("Tijorat banki", "Karta")
+
+
+def mask_holder_name(full_name: str) -> str:
+    parts = [p for p in full_name.strip().split() if p]
+    if not parts:
+        return "Mijoz"
+    if len(parts) == 1:
+        return parts[0].upper()
+    return f"{parts[0].upper()} {parts[1][0].upper()}."
+
+
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     client_ip = (
@@ -114,7 +167,7 @@ async def security_middleware(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         now = time.time()
         recent = [t for t in ip_requests[client_ip] if now - t < 60.0]
-        if len(recent) >= 60:
+        if len(recent) >= 80:
             return Response(
                 content=json.dumps({"detail": "Juda ko'p so'rov yuborildi. 1 daqiqa kuting."}),
                 status_code=429,
@@ -384,6 +437,23 @@ def init_db():
             )
 
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                alias TEXT NOT NULL,
+                icon TEXT NOT NULL DEFAULT '👤',
+                target_type TEXT NOT NULL DEFAULT 'transfer',
+                card_encrypted TEXT NOT NULL DEFAULT '',
+                card_masked TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                provider TEXT NOT NULL DEFAULT '',
+                account TEXT NOT NULL DEFAULT '',
+                default_amount INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS user_transactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -462,6 +532,16 @@ def init_db():
                     ),
                 )
             conn.execute(
+                """INSERT INTO user_templates (user_id, alias, icon, target_type, card_encrypted, card_masked, default_amount, created_at)
+                   VALUES (?, 'Kapitalbank kartam', '💳', 'transfer', ?, '8600 49** **** 1094', 100000, ?)""",
+                (demo_uid, encrypt_sensitive("8600490277311094"), now_str),
+            )
+            conn.execute(
+                """INSERT INTO user_templates (user_id, alias, icon, target_type, category, provider, account, default_amount, created_at)
+                   VALUES (?, 'Uy sveti', '⚡', 'pay', 'electric', 'Hududiy elektr tarmoqlari', '01234567', 50000, ?)""",
+                (demo_uid, now_str),
+            )
+            conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                    VALUES (?, 'in', 'pension', 'Pensiya jamg''armasi (Oylik)', 'Xalq banki (Pensiya)', 1450000, ?)""",
                 (demo_uid, now_str),
@@ -522,6 +602,21 @@ class AddCardReq(BaseModel):
     card_number: str
     theme: str = "blue"
     initial_balance: int = 0
+
+
+class LookupCardReq(BaseModel):
+    card_number: str
+
+
+class AddTemplateReq(BaseModel):
+    alias: str
+    icon: str = "👤"
+    target_type: str = "transfer"
+    card_number: str = ""
+    category: str = ""
+    provider: str = ""
+    account: str = ""
+    default_amount: int = 0
 
 
 class TopupReq(BaseModel):
@@ -791,7 +886,7 @@ def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     return {"ok": True}
 
 
-# --- Foydalanuvchi holati, Kartalar va Keshbek ---
+# --- Foydalanuvchi holati, Kartalar, Shablonlar va Karta egasini aniqlash ---
 
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
@@ -800,6 +895,7 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
     with get_db() as conn:
         u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         cards_raw = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
+        tpl_raw = [dict(r) for r in conn.execute("SELECT * FROM user_templates WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
         txs = [dict(r) for r in conn.execute("SELECT * FROM user_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25", (uid,)).fetchall()]
         orders = [dict(r) for r in conn.execute("SELECT * FROM user_orders WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
 
@@ -811,6 +907,12 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         c.pop("card_encrypted", None)
         c.pop("card_hash", None)
         cards.append(c)
+
+    templates = []
+    for t in tpl_raw:
+        t["card_digits"] = decrypt_sensitive(t.get("card_encrypted", ""))
+        t.pop("card_encrypted", None)
+        templates.append(t)
 
     total_balance = sum(c["balance"] for c in cards if not c["frozen"])
     user_tok = decrypt_sensitive(u["tg_bot_token"]) if u["tg_bot_token"] else ""
@@ -834,10 +936,106 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         },
         "total_balance": total_balance,
         "cards": cards,
+        "templates": templates,
         "transactions": txs,
         "orders": orders,
         "mobile_url": get_public_base_url(request),
     }
+
+
+@app.post("/api/cards/lookup")
+def lookup_card_holder(data: LookupCardReq, request: Request, x_token: Optional[str] = Header(None)):
+    get_current_user_id(x_token, request)
+    digits = "".join(ch for ch in data.card_number if ch.isdigit())
+    if len(digits) < 4:
+        return {"found": False, "bank": "", "card_type": "", "owner_masked": ""}
+
+    bank_name, card_type = identify_card_bin(digits)
+    if len(digits) < 16:
+        return {
+            "found": False,
+            "bank": bank_name,
+            "card_type": card_type,
+            "owner_masked": "",
+        }
+
+    c_hash = blind_index_hash(digits)
+    with get_db() as conn:
+        row = conn.execute(
+            """SELECT u.full_name, c.bank, c.card_type, c.frozen
+               FROM user_cards c
+               JOIN users u ON c.user_id = u.id
+               WHERE c.card_hash = ?""",
+            (c_hash,),
+        ).fetchone()
+
+    if row:
+        return {
+            "found": True,
+            "bank": row["bank"],
+            "card_type": row["card_type"],
+            "owner_masked": mask_holder_name(row["full_name"]),
+            "frozen": bool(row["frozen"]),
+        }
+
+    return {
+        "found": False,
+        "bank": bank_name,
+        "card_type": card_type,
+        "owner_masked": "Tashqi karta (Uzcard/Humo tarmog'i)",
+        "frozen": False,
+    }
+
+
+@app.post("/api/templates/add")
+def add_template(data: AddTemplateReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    alias = sanitize_text(data.alias, 32)
+    if len(alias) < 2:
+        raise HTTPException(status_code=400, detail="Shablon nomini kiriting (masalan: O'g'lim yoki Uy sveti)")
+
+    icon = sanitize_text(data.icon, 8) or "👤"
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+
+    if data.target_type == "pay":
+        if not data.account.strip():
+            raise HTTPException(status_code=400, detail="Hisob raqami yoki telefon raqamini kiriting")
+        with get_db() as conn:
+            conn.execute(
+                """INSERT INTO user_templates (user_id, alias, icon, target_type, category, provider, account, default_amount, created_at)
+                   VALUES (?, ?, ?, 'pay', ?, ?, ?, ?, ?)""",
+                (
+                    uid,
+                    alias,
+                    icon,
+                    sanitize_text(data.category, 20) or "mobile",
+                    sanitize_text(data.provider, 45) or "Uzmobile",
+                    sanitize_text(data.account, 40),
+                    max(0, data.default_amount),
+                    now_str,
+                ),
+            )
+        return {"ok": True}
+
+    digits = "".join(ch for ch in data.card_number if ch.isdigit())
+    if len(digits) != 16:
+        raise HTTPException(status_code=400, detail="Qabul qiluvchi karta raqami 16 ta raqam bo'lishi kerak")
+
+    with get_db() as conn:
+        conn.execute(
+            """INSERT INTO user_templates (user_id, alias, icon, target_type, card_encrypted, card_masked, default_amount, created_at)
+               VALUES (?, ?, ?, 'transfer', ?, ?, ?, ?)""",
+            (uid, alias, icon, encrypt_sensitive(digits), format_card_mask(digits), max(0, data.default_amount), now_str),
+        )
+    return {"ok": True}
+
+
+@app.delete("/api/templates/{tpl_id}")
+def delete_template(tpl_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        conn.execute("DELETE FROM user_templates WHERE id = ? AND user_id = ?", (tpl_id, uid))
+    return {"ok": True}
 
 
 @app.post("/api/cashback/redeem")
@@ -891,8 +1089,9 @@ def add_card(data: AddCardReq, request: Request, x_token: Optional[str] = Header
     if data.initial_balance < 0 or data.initial_balance > 500_000_000:
         raise HTTPException(status_code=400, detail="Boshlang'ich balans noto'g'ri")
 
-    safe_bank = sanitize_text(data.bank, 45) or "Tijorat banki"
-    safe_type = sanitize_text(data.card_type, 20) or "Humo"
+    auto_bank, auto_type = identify_card_bin(digits)
+    safe_bank = sanitize_text(data.bank, 45) or auto_bank
+    safe_type = sanitize_text(data.card_type, 20) or auto_type
     allowed_themes = {"blue", "emerald", "indigo", "amber", "dark"}
     theme = data.theme if data.theme in allowed_themes else "blue"
     c_hash = blind_index_hash(digits)
@@ -1065,7 +1264,7 @@ def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, 
 
             if recipient_card:
                 rec_user = conn.execute("SELECT full_name FROM users WHERE id = ?", (recipient_card["user_id"],)).fetchone()
-                rec_name = rec_user["full_name"] if rec_user else "Mijoz"
+                rec_name = mask_holder_name(rec_user["full_name"]) if rec_user else "Mijoz"
                 title_out = f"O'tkazma: {rec_name} ({masked_to}){fee_note}{cb_note}"
                 conn.execute("UPDATE user_cards SET balance = balance + ? WHERE id = ?", (amount, recipient_card["id"]))
                 conn.execute(
@@ -1073,7 +1272,7 @@ def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, 
                        VALUES (?, 'in', 'transfer', ?, ?, ?, ?)""",
                     (
                         recipient_card["user_id"],
-                        f"Kirim: {sender_user['full_name']}",
+                        f"Kirim: {mask_holder_name(sender_user['full_name'])}",
                         recipient_card["bank"],
                         amount,
                         now_str,
@@ -1542,7 +1741,7 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
     return {"ok": True}
 
 
-# --- Aqlli Ovozli AI-Bankir (NLU), Audit va QR-kodli PDF ---
+# --- Aqlli Ovozli AI-Bankir (NLU + Yaqinlarim shablonlari), Audit va QR-kodli PDF ---
 
 def extract_uzbek_amount(text: str) -> Optional[int]:
     m_mln = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:million|mln)", text)
@@ -1600,6 +1799,31 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         notify_user_tg(uid, "🚨 YAGONA BANK — SOS OGOHLANTIRISH!", f"Karta ovozli buyruq orqali muzlatildi: {target['bank']}")
         return {"action": "refresh", "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!"}
 
+    # Saqlangan "Yaqinlarim" shablonlari bo'yicha ovozli qidiruv
+    with get_db() as conn:
+        user_tpls = [dict(r) for r in conn.execute("SELECT * FROM user_templates WHERE user_id = ?", (uid,)).fetchall()]
+    for tpl in user_tpls:
+        alias_low = tpl["alias"].lower().strip()
+        if len(alias_low) >= 3 and alias_low in text:
+            amount = extract_uzbek_amount(text) or tpl["default_amount"] or ""
+            if tpl["target_type"] == "transfer":
+                to_card = decrypt_sensitive(tpl.get("card_encrypted", ""))
+                return {
+                    "action": "fill_transfer",
+                    "params": {"to_card": to_card, "amount": amount},
+                    "reply": f"{tpl['alias']} uchun o'tkazma oynasi to'ldirildi. Tekshirib tasdiqlang.",
+                }
+            return {
+                "action": "fill_payment",
+                "params": {
+                    "category": tpl["category"],
+                    "provider": tpl["provider"],
+                    "account": tpl["account"],
+                    "amount": amount,
+                },
+                "reply": f"{tpl['alias']} uchun to'lov oynasi to'ldirildi.",
+            }
+
     if any(w in text for w in ["o'tkaz", "otkaz", "yubor", "perevod"]):
         card_match = re.search(r"\d{16}", compact_digits)
         amount = extract_uzbek_amount(text)
@@ -1648,7 +1872,7 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
 
     return {
         "action": "speak",
-        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', 'Keshbekim qancha', '50 ming so'm o'tkazish', 'Tungi rejim' yoki 'Kartamni muzlat' deb ayting.",
+        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', '50 ming so'm o'tkazish', 'Tungi rejim' yoki saqlangan yaqiningiz ismini ayting.",
     }
 
 
