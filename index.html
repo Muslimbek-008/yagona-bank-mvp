@@ -656,7 +656,7 @@
     <span id="smsText"></span>
   </div>
 
-  <!-- Kirish Ekrani (Ro'yxatdan o'tgandan so'ng faqat PIN va Barmoq izi qoladi) -->
+  <!-- Kirish Ekrani -->
   <div class="auth-screen" id="authScreen">
     <div class="auth-card">
       <div class="auth-logo">
@@ -681,7 +681,6 @@
 
         <label id="loginPinLabel" style="font-size: 0.86em; font-weight: 700; text-align: center;">Kirish PIN-kodini tering:</label>
 
-        <!-- 4 ta yirik vizual PIN katakchasi -->
         <div class="pin-dots-row" id="pinDotsRow">
           <div class="pin-dot-box" id="pinBox0"></div>
           <div class="pin-dot-box" id="pinBox1"></div>
@@ -691,7 +690,6 @@
 
         <input type="hidden" id="loginPin" value="" />
 
-        <!-- Ekrandagi yirik raqamli klaviatura -->
         <div class="big-keypad" id="bigKeypad">
           <button type="button" class="key-btn" onclick="pressPinKey('1')">1</button>
           <button type="button" class="key-btn" onclick="pressPinKey('2')">2</button>
@@ -709,7 +707,6 @@
 
         <div class="error-text" id="loginError"></div>
 
-        <!-- Barmoq izi / FaceID bilan kirish tugmasi -->
         <button type="button" class="btn bio-login-btn" id="bioLoginBtn" style="display:none;" onclick="loginWithBiometric()">
           👆 Barmoq izi / FaceID bilan kirish
         </button>
@@ -925,7 +922,6 @@
 
     <!-- 5. PROFIL, BIOMETRIKA VA TELEGRAM 2FA BO'LIMI -->
     <div class="tab-view" id="view-profile">
-      <!-- Barmoq izi / FaceID sozlamasi -->
       <div class="panel">
         <div class="section-title">👆 Biometrik kirish (Barmoq izi / FaceID)</div>
         <p id="bioSettingsDesc" style="font-size: 0.84em; color: var(--muted);">
@@ -1177,7 +1173,6 @@
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
-    // Base64URL <-> ArrayBuffer yordamchi funksiyalar (WebAuthn uchun)
     function b64urlToBuf(b64url) {
       const pad = "=".repeat((4 - (b64url.length % 4)) % 4);
       const base64 = (b64url + pad).replace(/-/g, "+").replace(/_/g, "/");
@@ -1194,7 +1189,6 @@
       return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     }
 
-    // Tungi / Kunduzgi rejim
     function applySavedTheme() {
       const savedTheme = localStorage.getItem("yb_theme") || "light";
       document.body.setAttribute("data-theme", savedTheme);
@@ -1210,7 +1204,6 @@
       document.getElementById("themeBtn").textContent = next === "dark" ? "☀️" : "🌙";
     }
 
-    // Yirik raqamli klaviatura boshqaruvi
     function updatePinDotsDisplay() {
       const val = document.getElementById("loginPin").value;
       for (let i = 0; i < 4; i++) {
@@ -1252,7 +1245,6 @@
       updatePinDotsDisplay();
     }
 
-    // Klaviatura tugmalari bilan ham PIN terish imkoniyati
     document.addEventListener("keydown", (e) => {
       const authOpen = !document.getElementById("authScreen").classList.contains("hidden");
       const loginVisible = document.getElementById("loginForm").style.display !== "none";
@@ -1322,10 +1314,10 @@
       submitLogin();
     }
 
-    // --- Barmoq izi / FaceID (WebAuthn) funksiyalari ---
+    // Mahalliy barmoq izi / FaceID sensori (Google Password Manager passkey oynasisiz)
     async function registerBiometric() {
       if (!window.PublicKeyCredential || !navigator.credentials) {
-        return alert("Qurilmangiz yoki brauzeringiz barmoq izini qo'llab-quvvatlamaydi (HTTPS talab qilinadi).");
+        return alert("Qurilmangiz yoki brauzeringiz barmoq izini qo'llab-quvvatlamaydi (Chrome yoki ilova ikonkasidan oching).");
       }
       try {
         const opts = await apiFetch("/api/biometric/register-options", { method: "POST" });
@@ -1345,7 +1337,8 @@
             authenticatorSelection: {
               authenticatorAttachment: "platform",
               userVerification: "required",
-              residentKey: "preferred"
+              residentKey: "discouraged",
+              requireResidentKey: false
             },
             timeout: 60000,
             attestation: "none"
@@ -1371,10 +1364,10 @@
         localStorage.setItem("yb_bio_cred_id", cred.id);
         await loadState();
         speakUzbek("Barmoq izi bilan kirish muvaffaqiyatli ulandi.");
-        alert("✅ Barmoq izi / FaceID muvaffaqiyatli ulandi! Endi ilovaga 1 soniyada kirishingiz mumkin.");
+        alert("✅ Barmoq izi / FaceID muvaffaqiyatli ulandi!");
       } catch (err) {
         if (err.name === "NotAllowedError") {
-          alert("Biometrik tasdiqlash bekor qilindi.");
+          alert("Biometrik tasdiqlash bekor qilindi yoki telefonda ilovalar uchun barmoq izi yoqilmagan.");
         } else {
           alert("Biometrik xato: " + err.message);
         }
@@ -1415,7 +1408,9 @@
           publicKey: {
             challenge: b64urlToBuf(opts.challenge_b64),
             rpId: window.location.hostname,
-            allowCredentials: [{ type: "public-key", id: b64urlToBuf(credId) }],
+            allowCredentials: [
+              { type: "public-key", id: b64urlToBuf(credId), transports: ["internal"] }
+            ],
             userVerification: "required",
             timeout: 60000
           }
@@ -1657,14 +1652,12 @@
       const tgChip = document.getElementById("tgStatusChip");
       tgChip.textContent = u.tg_connected ? "✈️ Telegram 2FA" : "🛡️ 2FA";
 
-      // Biometrik sozlamalar holati
       const bioActiveOnDevice = localStorage.getItem("yb_bio_enabled") === "true" && (u.biometric_count > 0);
       document.getElementById("bioDisableBtn").style.display = bioActiveOnDevice ? "block" : "none";
       document.getElementById("bioSetupBtn").textContent = bioActiveOnDevice
         ? "✅ Barmoq izi / FaceID ulangan (Qayta ulash)"
         : "👆 Barmoq izi / FaceID ni ulash";
 
-      // Yaqinlarim va Shablonlar panelini chizish
       const tplStrip = document.getElementById("templatesStrip");
       let tplHtml = `
         <div class="tpl-card add-new" onclick="openAddTemplateModal()">
@@ -1759,7 +1752,6 @@
       document.getElementById("certHolderInput").value = u.full_name || "";
     }
 
-    // --- Yaqinlarim / Shablon funksiyalari ---
     function openAddTemplateModal(prefill = {}) {
       document.getElementById("tplError").textContent = "";
       document.getElementById("tplAliasInput").value = prefill.alias || "";
@@ -1875,7 +1867,6 @@
       }
     }
 
-    // --- Karta raqamidan bank va qabul qiluvchi ismini jonli aniqlash ---
     function onTransferCardInput(el) {
       formatCardInput(el);
       const digits = el.value.replace(/\D/g, "");
