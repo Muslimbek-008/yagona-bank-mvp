@@ -337,6 +337,59 @@
     }
     .quick-item span.ico { font-size: 1.35em; }
 
+    /* Autopay Due Reminder Banner */
+    .due-banner {
+      background: rgba(245, 158, 11, 0.14);
+      border: 1.5px solid #f59e0b;
+      border-radius: 16px;
+      padding: 13px;
+      display: none;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .due-banner.show { display: flex; }
+    .due-item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      padding: 9px 11px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      font-size: 0.84em;
+    }
+
+    /* Autopay List Cards */
+    .ap-item {
+      background: var(--surface-alt);
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.86em;
+    }
+    .ap-item.paused { opacity: 0.65; }
+    .ap-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .ap-badge {
+      font-size: 0.75em;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 10px;
+      white-space: nowrap;
+    }
+    .ap-badge.paid { background: rgba(22, 163, 74, 0.15); color: var(--success); }
+    .ap-badge.due { background: rgba(245, 158, 11, 0.2); color: #d97706; }
+    .ap-badge.wait { background: rgba(59, 130, 246, 0.14); color: var(--primary); }
+    .ap-badge.off { background: var(--chip-bg); color: var(--muted); }
+
     /* Yaqinlarim & Templates Strip */
     .templates-strip {
       display: flex;
@@ -713,7 +766,7 @@
   <audio id="uzTtsPlayer" preload="none"></audio>
 
   <div class="sms-toast" id="smsToast">
-    <strong>Sinov xabarnomasi (Telegram ulanmagan):</strong>
+    <strong id="smsToastTitle">Sinov xabarnomasi (Telegram ulanmagan):</strong>
     <span id="smsText"></span>
   </div>
 
@@ -836,6 +889,15 @@
         </div>
       </div>
 
+      <!-- 4-BOSQICH: Oylik avtoto'lovlar eslatma paneli (Vaqti kelganda chiqadi) -->
+      <div class="due-banner" id="autopayDueBanner">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:0.9em; color:#d97706;">🔔 Oylik to‘lov eslatmasi</strong>
+          <button type="button" class="tx-tool-btn" onclick="speakDueAutopays()">🔊 Eshitish</button>
+        </div>
+        <div id="autopayDueList" style="display:flex; flex-direction:column; gap:7px;"></div>
+      </div>
+
       <!-- Yaqinlarim va Saqlangan Shablonlar -->
       <div>
         <div class="cards-header" style="margin-bottom: 6px;">
@@ -906,12 +968,15 @@
       </div>
     </div>
 
-    <!-- 3. TO'LOVLAR BO'LIMI -->
+    <!-- 3. TO'LOVLAR VA AVTOTO'LOVLAR BO'LIMI -->
     <div class="tab-view" id="view-payments">
       <div class="panel">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
           <div class="section-title">🧾 Xizmatlar va Kommunal</div>
-          <button type="button" class="btn btn-outline btn-sm" onclick="openSavePayTemplate()">⭐ Shablon saqlash</button>
+          <div style="display:flex; gap:5px;">
+            <button type="button" class="btn btn-outline btn-sm" onclick="openSavePayTemplate()">⭐ Shablon</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="openAutopayFromForm()">🔄 Avtoto‘lov</button>
+          </div>
         </div>
 
         <div class="service-grid" id="serviceGrid">
@@ -952,6 +1017,18 @@
 
         <div class="error-text" id="payError"></div>
         <button class="btn btn-success" onclick="submitPayment()">To‘lovni amalga oshirish</button>
+      </div>
+
+      <!-- 4-BOSQICH: Oylik avtoto'lovlar va eslatmalar paneli -->
+      <div class="panel" id="autopayPanel">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div class="section-title">🔄 Oylik avtoto‘lovlar</div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="openAddAutopayModal()">+ Qo‘shish</button>
+        </div>
+        <p style="font-size: 0.82em; color: var(--muted);">
+          Har oylik svet, gaz, telefon va internet to‘lovlarini belgilab qo‘ying — ilova eslatib turadi yoki o‘zi to‘laydi.
+        </p>
+        <div id="autopayList" style="display:flex; flex-direction:column; gap:10px;"></div>
       </div>
     </div>
 
@@ -1077,6 +1154,48 @@
     <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
   </nav>
 
+  <!-- 4-BOSQICH: Oylik avtoto'lov qo'shish modali -->
+  <div class="modal-backdrop" id="autopayModal">
+    <div class="modal">
+      <h3>🔄 Yangi oylik avtoto‘lov</h3>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Nomi (eslab qolish uchun):</label>
+      <input type="text" id="apTitleInput" placeholder="Masalan: Uy elektr to'lovi yoki Oylik internet" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">Xizmat turi:</label>
+      <select id="apCategorySelect" onchange="updateAutopayProviderOptions()">
+        <option value="mobile">📱 Mobil aloqa (1.5% keshbek)</option>
+        <option value="electric">⚡ Elektr energiyasi (2% keshbek)</option>
+        <option value="gas">🔥 Tabiiy gaz (2% keshbek)</option>
+        <option value="internet">🌐 Internet / Wi-Fi (1.5% keshbek)</option>
+      </select>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Provayder:</label>
+      <select id="apProviderSelect"></select>
+
+      <label style="font-size: 0.82em; font-weight: 700;">Hisob yoki telefon raqami:</label>
+      <input type="text" id="apAccountInput" placeholder="+998 90 123 45 67" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">Oylik summa (so‘m):</label>
+      <input type="number" id="apAmountInput" placeholder="Masalan: 50000" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">Har oyning qaysi sanasida (1–28):</label>
+      <input type="number" id="apDayInput" min="1" max="28" value="5" />
+
+      <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartadan to‘lansin:</label>
+      <select id="apCardSelect"></select>
+
+      <label style="font-size: 0.84em; display:flex; align-items:center; gap:8px; margin-top:2px;">
+        <input type="checkbox" id="apAutoRunCheck" style="width:auto;" />
+        Sana kelganda ilova ochilishi bilan avtomatik to‘lash
+      </label>
+
+      <div class="error-text" id="apError"></div>
+      <button class="btn btn-success" onclick="submitAddAutopay()">Avtoto‘lovni saqlash</button>
+      <button class="btn" style="background:var(--chip-bg); color:var(--text);" onclick="closeModals()">Yopish</button>
+    </div>
+  </div>
+
   <!-- Mening QR-kodim & QR Skaner modali -->
   <div class="modal-backdrop" id="myQrModal">
     <div class="modal">
@@ -1085,7 +1204,6 @@
         <button type="button" class="auth-tab" id="qrTabScanBtn" onclick="switchQrModalTab('scan')">📷 QR Skaner</button>
       </div>
 
-      <!-- Mening QR tab -->
       <div id="qrMySection" style="display:flex; flex-direction:column; gap:10px;">
         <label style="font-size: 0.82em; font-weight: 700;">Qaysi kartaga pul qabul qilasiz:</label>
         <select id="qrCardSelect" onchange="renderMyQrCode()"></select>
@@ -1104,7 +1222,6 @@
         </button>
       </div>
 
-      <!-- QR Skaner tab -->
       <div id="qrScanSection" style="display:none; flex-direction:column; gap:10px;">
         <p style="font-size: 0.84em; color: var(--muted);">
           Boshqa foydalanuvchining QR-kodini telefon kamerasi orqali o‘qing yoki QR havolasini pastga joylashtiring:
@@ -1280,6 +1397,7 @@
       <div class="chip-row">
         <button class="chip" onclick="sendVoiceText('Balansim qancha?')">"Balansim qancha?"</button>
         <button class="chip" onclick="sendVoiceText('Keshbekim qancha?')">"Keshbekim qancha?"</button>
+        <button class="chip" onclick="sendVoiceText('Avtoto\'lovlarim')">"Avtoto'lovlarim"</button>
         <button class="chip" onclick="sendVoiceText('50 ming so\'m o\'tkazish')">"50 ming o'tkazish"</button>
         <button class="chip" onclick="sendVoiceText('Svetga 30 ming to\'la')">"Svetga 30 ming to'la"</button>
         <button class="chip" onclick="sendVoiceText('Tungi rejimni yoq')">"Tungi rejim"</button>
@@ -1312,14 +1430,39 @@
     let lookupDebounceTimer = null;
     let activeReceiptData = null;
     let qrCamStream = null;
+    let pendingAutopayIdForOtp = null;
+    let autopayCheckedThisSession = false;
 
-    // QR havola orqali kirilganda (?to_card=...&amount=...) avtomatik o'tkazma ma'lumotini saqlash
+    const SERVICE_PROVIDERS = {
+      mobile: ["Uzmobile", "Beeline", "Ucell", "Mobiuz"],
+      electric: ["Hududiy elektr tarmoqlari"],
+      gas: ["Hududgazta'minot"],
+      internet: ["Uzonline", "Turon Telecom", "Sarkor"]
+    };
+
     const urlParams = new URLSearchParams(window.location.search);
     const incomingQrCard = (urlParams.get("to_card") || "").replace(/\D/g, "");
     const incomingQrAmount = parseInt(urlParams.get("amount") || "0", 10) || 0;
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function showToast(title, msg, ms = 6000) {
+      const toast = document.getElementById("smsToast");
+      document.getElementById("smsToastTitle").textContent = title;
+      document.getElementById("smsText").textContent = msg;
+      toast.classList.add("show");
+      setTimeout(() => toast.classList.remove("show"), ms);
     }
 
     function b64urlToBuf(b64url) {
@@ -1666,6 +1809,7 @@
 
     async function onLoginSuccess(res, pinUsed) {
       authToken = res.token;
+      autopayCheckedThisSession = false;
       const finalPhone = res.phone || localStorage.getItem("yb_saved_phone") || "";
       const finalName = res.full_name || localStorage.getItem("yb_saved_name") || "Mijoz";
 
@@ -1680,7 +1824,6 @@
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("floatingAiBtn").classList.remove("hidden");
 
-      // Agar QR-kod havolasi orqali kirilgan bo'lsa, o'tkazma oynasini darhol to'ldirish
       if (incomingQrCard.length === 16) {
         switchTab("transfer");
         const toEl = document.getElementById("txToCard");
@@ -1782,6 +1925,10 @@
     async function loadState() {
       state = await apiFetch("/api/state");
       renderAll();
+      if (!autopayCheckedThisSession) {
+        autopayCheckedThisSession = true;
+        await processScheduledAutopays();
+      }
     }
 
     function toggleRevealCard(cardId) {
@@ -1795,6 +1942,284 @@
         navigator.clipboard.writeText(digits).then(() => alert("Karta raqami nusxalandi: " + digits));
       } else {
         alert("Karta raqami: " + digits);
+      }
+    }
+
+    // --- 4-BOSQICH: Oylik avtoto'lovlar va Eslatmalar ---
+    function getAutopayStorageKey() {
+      const phone = (state.user && state.user.phone) || localStorage.getItem("yb_saved_phone") || "default";
+      return "yb_autopays_" + phone.replace(/\D/g, "");
+    }
+
+    function getCurrentMonthKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    }
+
+    function getAutopays() {
+      try {
+        const raw = localStorage.getItem(getAutopayStorageKey());
+        return raw ? JSON.parse(raw) : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveAutopays(list) {
+      localStorage.setItem(getAutopayStorageKey(), JSON.stringify(list));
+    }
+
+    function getAutopayStatus(item) {
+      const curMonth = getCurrentMonthKey();
+      const todayDay = new Date().getDate();
+      if (!item.enabled) return { code: "off", label: "To‘xtatilgan" };
+      if (item.lastPaidMonth === curMonth) return { code: "paid", label: "Bu oy to‘langan ✅" };
+      if (todayDay >= item.dayOfMonth) return { code: "due", label: "To‘lov vaqti keldi 🔔" };
+      return { code: "wait", label: `Oyning ${item.dayOfMonth}-kunida` };
+    }
+
+    function updateAutopayProviderOptions(selectedProv = "") {
+      const cat = document.getElementById("apCategorySelect").value;
+      const list = SERVICE_PROVIDERS[cat] || ["Uzmobile"];
+      const sel = document.getElementById("apProviderSelect");
+      sel.innerHTML = list.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join("");
+      if (selectedProv && list.includes(selectedProv)) sel.value = selectedProv;
+    }
+
+    function openAddAutopayModal(prefill = {}) {
+      document.getElementById("apError").textContent = "";
+      document.getElementById("apTitleInput").value = prefill.title || "";
+      document.getElementById("apCategorySelect").value = prefill.category || "electric";
+      updateAutopayProviderOptions(prefill.provider || "");
+      document.getElementById("apAccountInput").value = prefill.account || "";
+      document.getElementById("apAmountInput").value = prefill.amount || "";
+      document.getElementById("apDayInput").value = prefill.dayOfMonth || Math.min(28, new Date().getDate());
+      document.getElementById("apAutoRunCheck").checked = Boolean(prefill.autoExecute);
+
+      const cardSel = document.getElementById("apCardSelect");
+      cardSel.innerHTML = state.cards.map(c =>
+        `<option value="${c.id}" ${c.frozen ? "disabled" : ""}>${escapeHtml(c.bank)} (${fmtSum(c.balance)})</option>`
+      ).join("");
+      document.getElementById("autopayModal").classList.add("open");
+    }
+
+    function openAutopayFromForm() {
+      const prov = document.getElementById("payProvider").value;
+      const acc = document.getElementById("payAccount").value.trim();
+      const amt = document.getElementById("payAmount").value.trim();
+      openAddAutopayModal({
+        title: prov,
+        category: currentPayCategory,
+        provider: prov,
+        account: acc,
+        amount: amt
+      });
+    }
+
+    function submitAddAutopay() {
+      const title = document.getElementById("apTitleInput").value.trim();
+      const category = document.getElementById("apCategorySelect").value;
+      const provider = document.getElementById("apProviderSelect").value;
+      const account = document.getElementById("apAccountInput").value.trim();
+      const amount = parseInt(document.getElementById("apAmountInput").value, 10) || 0;
+      const dayOfMonth = parseInt(document.getElementById("apDayInput").value, 10) || 1;
+      const cardId = parseInt(document.getElementById("apCardSelect").value, 10) || 0;
+      const autoExecute = document.getElementById("apAutoRunCheck").checked;
+      const errEl = document.getElementById("apError");
+      errEl.textContent = "";
+
+      if (title.length < 2) { errEl.textContent = "Avtoto'lov nomini kiriting"; return; }
+      if (!account) { errEl.textContent = "Hisob yoki telefon raqamini kiriting"; return; }
+      if (amount < 1000) { errEl.textContent = "Minimal summa: 1 000 so'm"; return; }
+      if (dayOfMonth < 1 || dayOfMonth > 28) { errEl.textContent = "Sana 1 dan 28 gacha bo'lishi kerak"; return; }
+
+      const list = getAutopays();
+      list.push({
+        id: "ap_" + Date.now(),
+        title,
+        category,
+        provider,
+        account,
+        amount,
+        dayOfMonth,
+        cardId,
+        autoExecute,
+        enabled: true,
+        lastPaidMonth: ""
+      });
+      saveAutopays(list);
+      closeModals();
+      renderAutopays();
+      speakUzbek(`${title} har oyning ${dayOfMonth}-kunida avtoto'lovga qo'shildi.`);
+    }
+
+    function toggleAutopayEnabled(apId) {
+      const list = getAutopays();
+      const item = list.find(x => x.id === apId);
+      if (!item) return;
+      item.enabled = !item.enabled;
+      saveAutopays(list);
+      renderAutopays();
+    }
+
+    function deleteAutopay(apId) {
+      if (!confirm("Ushbu oylik avtoto'lovni o'chirmoqchimisiz?")) return;
+      const list = getAutopays().filter(x => x.id !== apId);
+      saveAutopays(list);
+      renderAutopays();
+    }
+
+    function resolveAutopayCard(item) {
+      const chosen = state.cards.find(c => c.id === item.cardId && !c.frozen);
+      if (chosen) return chosen;
+      return state.cards.find(c => !c.frozen) || null;
+    }
+
+    async function runAutopayNow(apId, silentAuto = false) {
+      const list = getAutopays();
+      const item = list.find(x => x.id === apId);
+      if (!item) return;
+
+      const card = resolveAutopayCard(item);
+      if (!card) {
+        if (!silentAuto) alert("To'lov uchun faol karta topilmadi!");
+        return;
+      }
+
+      if (silentAuto && card.balance < item.amount) {
+        showToast("🔔 Avtoto‘lov bajarilmadi", `${item.title} (${fmtSum(item.amount)}) uchun ${card.bank} kartasida mablag' yetarli emas.`);
+        return;
+      }
+
+      if (silentAuto && state.user.guardian_enabled && item.amount > (state.user.transfer_limit || 500000)) {
+        return;
+      }
+
+      try {
+        const res = await apiFetch("/api/pay", {
+          method: "POST",
+          body: JSON.stringify({
+            from_card_id: card.id,
+            category: item.category,
+            provider: item.provider,
+            account: item.account,
+            amount: item.amount
+          })
+        });
+
+        if (res.require_otp) {
+          pendingAutopayIdForOtp = apId;
+          showOtpModal(res);
+          return;
+        }
+
+        item.lastPaidMonth = getCurrentMonthKey();
+        saveAutopays(list);
+        await loadState();
+
+        if (silentAuto) {
+          showToast("🔄 Avtoto‘lov bajarildi", `${item.title}: ${fmtSum(item.amount)} (+${fmtSum(res.cashback)} keshbek)`);
+          speakUzbek(`Oylik avtoto'lov bajarildi: ${item.title}, ${item.amount} so'm.`);
+        } else {
+          speakUzbek(`${item.title} uchun ${item.amount} so'm to'lov bajarildi. Sizga ${res.cashback} so'm keshbek berildi.`);
+          openReceiptModal({
+            rows: [
+              { label: "Avtoto‘lov", value: item.title },
+              { label: "Xizmat", value: item.provider },
+              { label: "Hisob raqam", value: item.account },
+              { label: "Kartadan", value: card.bank },
+              { label: "Summa", value: fmtSum(item.amount), color: "var(--danger)" },
+              { label: "Keshbek", value: "+" + fmtSum(res.cashback), color: "var(--success)" }
+            ],
+            spokenText: `${item.title} uchun ${item.amount} so'm oylik to'lov bajarildi. Sizga ${res.cashback} so'm keshbek berildi.`,
+            telegramText:
+              `🧾 YAGONA BANK — OYLIK AVTOTO'LOV KVITANSIYASI\n\n` +
+              `To'lov: ${item.title}\n` +
+              `Xizmat: ${item.provider}\n` +
+              `Hisob raqam: ${item.account}\n` +
+              `Summa: ${fmtSum(item.amount)}\n` +
+              `Keshbek: +${fmtSum(res.cashback)}\n` +
+              `Holati: ✅ Muvaffaqiyatli`
+          });
+        }
+      } catch (err) {
+        if (!silentAuto) alert(err.message);
+      }
+    }
+
+    async function processScheduledAutopays() {
+      const list = getAutopays();
+      const curMonth = getCurrentMonthKey();
+      const todayDay = new Date().getDate();
+      for (const item of list) {
+        if (item.enabled && item.autoExecute && item.lastPaidMonth !== curMonth && todayDay >= item.dayOfMonth) {
+          await runAutopayNow(item.id, true);
+        }
+      }
+      renderAutopays();
+    }
+
+    function speakDueAutopays() {
+      const dueItems = getAutopays().filter(it => getAutopayStatus(it).code === "due");
+      if (dueItems.length === 0) return;
+      const summary = dueItems.map(i => `${i.title}, ${i.amount} so'm`).join(". ");
+      speakUzbek(`Sizda to'lov vaqti kelgan oylik to'lovlar bor: ${summary}.`);
+    }
+
+    function renderAutopays() {
+      const list = getAutopays();
+      const listEl = document.getElementById("autopayList");
+      const dueBanner = document.getElementById("autopayDueBanner");
+      const dueListEl = document.getElementById("autopayDueList");
+
+      if (list.length === 0) {
+        listEl.innerHTML = `<div style="font-size:0.84em; color:var(--muted); text-align:center; padding:8px 0;">Hali oylik avtoto‘lovlar qo‘shilmagan. «+ Qo‘shish» tugmasini bosing.</div>`;
+      } else {
+        listEl.innerHTML = list.map(item => {
+          const st = getAutopayStatus(item);
+          const cardObj = resolveAutopayCard(item);
+          return `
+            <div class="ap-item ${item.enabled ? '' : 'paused'}">
+              <div class="ap-top">
+                <div>
+                  <strong>${escapeHtml(item.title)}</strong>
+                  <div style="font-size:0.84em; color:var(--muted);">
+                    ${escapeHtml(item.provider)} • ${escapeHtml(item.account)}
+                  </div>
+                  <div style="font-size:0.8em; color:var(--muted); margin-top:2px;">
+                    📅 Har oyning ${item.dayOfMonth}-kunida • ${item.autoExecute ? "Avtomatik" : "Eslatma"} ${cardObj ? "• " + escapeHtml(cardObj.bank) : ""}
+                  </div>
+                </div>
+                <div style="text-align:right;">
+                  <strong style="display:block; margin-bottom:4px;">${fmtSum(item.amount)}</strong>
+                  <span class="ap-badge ${st.code}">${st.label}</span>
+                </div>
+              </div>
+              <div class="tx-tools">
+                <button type="button" class="tx-tool-btn" style="color:var(--success); border-color:rgba(22,163,74,0.4);" onclick="runAutopayNow('${item.id}', false)">⚡ Hozir to‘lash</button>
+                <button type="button" class="tx-tool-btn" onclick="toggleAutopayEnabled('${item.id}')">${item.enabled ? "⏸️ To‘xtatish" : "▶️ Yoqish"}</button>
+                <button type="button" class="tx-tool-btn" style="color:var(--danger);" onclick="deleteAutopay('${item.id}')">🗑️</button>
+              </div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      const dueItems = list.filter(it => getAutopayStatus(it).code === "due");
+      if (dueItems.length > 0) {
+        dueBanner.classList.add("show");
+        dueListEl.innerHTML = dueItems.map(it => `
+          <div class="due-item-row">
+            <div>
+              <strong>${escapeHtml(it.title)}</strong><br/>
+              <span style="font-size:0.85em; color:var(--muted);">${fmtSum(it.amount)} • ${escapeHtml(it.account)}</span>
+            </div>
+            <button type="button" class="btn btn-success btn-sm" onclick="runAutopayNow('${it.id}', false)">To‘lash</button>
+          </div>
+        `).join("");
+      } else {
+        dueBanner.classList.remove("show");
+        dueListEl.innerHTML = "";
       }
     }
 
@@ -1915,9 +2340,11 @@
       document.getElementById("profTgToken").value = u.tg_bot_token_masked || "";
       document.getElementById("profTgChatId").value = u.tg_chat_id || "";
       document.getElementById("certHolderInput").value = u.full_name || "";
+
+      renderAutopays();
     }
 
-    // --- 3-BOSQICH: Chekni o'qib berish va 1 bosishda Telegramga ulashish ---
+    // --- Chekni o'qib berish va Telegramga ulashish ---
     function buildTxSpokenText(t) {
       const dir = t.tx_type === "in" ? "Kirim amaliyoti." : "Chiqim amaliyoti.";
       const cleanTitle = t.title.replace(/•/g, ",").replace(/\(/g, "").replace(/\)/g, "");
@@ -1962,8 +2389,8 @@
       const bodyEl = document.getElementById("receiptPaperBody");
       bodyEl.innerHTML = receiptObj.rows.map(r => `
         <div class="receipt-row">
-          <span style="color: var(--muted);">${r.label}:</span>
-          <strong style="text-align: right; color: ${r.color || 'var(--text)'};">${r.value}</strong>
+          <span style="color: var(--muted);">${escapeHtml(r.label)}:</span>
+          <strong style="text-align: right; color: ${r.color || 'var(--text)'};">${escapeHtml(r.value)}</strong>
         </div>
       `).join("");
       document.getElementById("receiptModal").classList.add("open");
@@ -1997,11 +2424,11 @@
       }
     }
 
-    // --- 3-BOSQICH: Mening QR-kodim va QR Skaner ---
+    // --- Mening QR-kodim va QR Skaner ---
     function openMyQrModal(mode = "my") {
       const sel = document.getElementById("qrCardSelect");
       sel.innerHTML = state.cards.map(c =>
-        `<option value="${c.id}">${c.bank} (${c.card_masked})</option>`
+        `<option value="${c.id}">${escapeHtml(c.bank)} (${escapeHtml(c.card_masked)})</option>`
       ).join("");
       switchQrModalTab(mode);
       renderMyQrCode();
@@ -2043,7 +2470,7 @@
           correctLevel: QRCode.CorrectLevel.M
         });
       } else {
-        box.innerHTML = `<div style="padding:16px; font-weight:700;">${card.card_full}</div>`;
+        box.innerHTML = `<div style="padding:16px; font-weight:700;">${escapeHtml(card.card_full)}</div>`;
       }
     }
 
@@ -2252,15 +2679,15 @@
         document.getElementById("txAmount").focus();
       } else {
         switchTab("payments");
-        if (tpl.category === "electric") selectService("electric", ["Hududiy elektr tarmoqlari"], "Shaxsiy hisob raqam", document.getElementById("srv-electric"));
-        else if (tpl.category === "gas") selectService("gas", ["Hududgazta'minot"], "Abonent hisob raqami", document.getElementById("srv-gas"));
-        else if (tpl.category === "internet") selectService("internet", ["Uzonline", "Turon Telecom", "Sarkor"], "Login yoki shartnoma", document.getElementById("srv-internet"));
-        else selectService("mobile", ["Uzmobile", "Beeline", "Ucell", "Mobiuz"], "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
+        if (tpl.category === "electric") selectService("electric", SERVICE_PROVIDERS.electric, "Shaxsiy hisob raqam", document.getElementById("srv-electric"));
+        else if (tpl.category === "gas") selectService("gas", SERVICE_PROVIDERS.gas, "Abonent hisob raqami", document.getElementById("srv-gas"));
+        else if (tpl.category === "internet") selectService("internet", SERVICE_PROVIDERS.internet, "Login yoki shartnoma", document.getElementById("srv-internet"));
+        else selectService("mobile", SERVICE_PROVIDERS.mobile, "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
 
         if (tpl.provider) {
           const provSel = document.getElementById("payProvider");
           if (![...provSel.options].some(o => o.value === tpl.provider)) {
-            provSel.innerHTML += `<option>${tpl.provider}</option>`;
+            provSel.innerHTML += `<option>${escapeHtml(tpl.provider)}</option>`;
           }
           provSel.value = tpl.provider;
         }
@@ -2317,7 +2744,7 @@
 
       const otherCards = state.cards.filter(c => c.id !== cardId && !c.frozen);
       let opts = otherCards.map(c =>
-        `<option value="${c.id}">💳 O‘z kartamdan: ${c.bank} (${fmtSum(c.balance)})</option>`
+        `<option value="${c.id}">💳 O‘z kartamdan: ${escapeHtml(c.bank)} (${fmtSum(c.balance)})</option>`
       ).join("");
       opts += `<option value="demo">🧪 Sinov hisobini to‘ldirish (Demo balans)</option>`;
       document.getElementById("topupSourceSelect").innerHTML = opts;
@@ -2503,11 +2930,11 @@
       currentPayCategory = cat;
       document.querySelectorAll(".service-tile").forEach(el => el.classList.remove("active"));
       if (btnEl) btnEl.classList.add("active");
-      document.getElementById("payProvider").innerHTML = providers.map(p => `<option>${p}</option>`).join("");
+      document.getElementById("payProvider").innerHTML = providers.map(p => `<option>${escapeHtml(p)}</option>`).join("");
       document.getElementById("payAccountLabel").textContent = accLabel + ":";
       updatePayPreview();
     }
-    selectService("mobile", ["Uzmobile", "Beeline", "Ucell", "Mobiuz"], "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
+    selectService("mobile", SERVICE_PROVIDERS.mobile, "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
 
     async function submitPayment() {
       const from_card_id = parseInt(document.getElementById("payFromCard").value, 10);
@@ -2565,10 +2992,7 @@
       document.getElementById("otpError").textContent = "";
       document.getElementById("otpModal").classList.add("open");
       if (!res.tg_sent && res.sms_preview) {
-        const toast = document.getElementById("smsToast");
-        document.getElementById("smsText").textContent = res.sms_preview;
-        toast.classList.add("show");
-        setTimeout(() => toast.classList.remove("show"), 9000);
+        showToast("Sinov xabarnomasi (Telegram ulanmagan):", res.sms_preview, 9000);
       }
     }
 
@@ -2576,6 +3000,15 @@
       const code = document.getElementById("otpInput").value.trim();
       try {
         await apiFetch("/api/otp/verify", { method: "POST", body: JSON.stringify({ code }) });
+        if (pendingAutopayIdForOtp) {
+          const list = getAutopays();
+          const item = list.find(x => x.id === pendingAutopayIdForOtp);
+          if (item) {
+            item.lastPaidMonth = getCurrentMonthKey();
+            saveAutopays(list);
+          }
+          pendingAutopayIdForOtp = null;
+        }
         closeModals();
         document.getElementById("smsToast").classList.remove("show");
         await loadState();
@@ -2776,6 +3209,21 @@
 
     async function sendVoiceText(text) {
       document.getElementById("voiceHeard").textContent = `Siz: "${text}"`;
+      const low = text.toLowerCase();
+
+      if (low.includes("avtoto") || low.includes("avto to") || low.includes("eslatma")) {
+        const list = getAutopays();
+        const msg = list.length > 0
+          ? `Sizda ${list.length} ta oylik avtoto'lov saqlangan. Avtoto'lovlar bo'limi ochildi.`
+          : "Sizda hali oylik avtoto'lovlar yo'q. Yangi avtoto'lov qo'shishingiz mumkin.";
+        document.getElementById("voiceReply").textContent = msg;
+        speakUzbek(msg);
+        closeModals();
+        switchTab("payments");
+        document.getElementById("autopayPanel").scrollIntoView({ behavior: "smooth" });
+        return;
+      }
+
       const res = await apiFetch("/api/voice-command", { method: "POST", body: JSON.stringify({ text }) });
       document.getElementById("voiceReply").textContent = res.reply;
       speakUzbek(res.reply);
@@ -2801,10 +3249,10 @@
         closeModals();
         switchTab("payments");
         const p = res.params || {};
-        if (p.category === "electric") selectService("electric", ["Hududiy elektr tarmoqlari"], "Shaxsiy hisob raqam", document.getElementById("srv-electric"));
-        else if (p.category === "gas") selectService("gas", ["Hududgazta'minot"], "Abonent hisob raqami", document.getElementById("srv-gas"));
-        else if (p.category === "internet") selectService("internet", ["Uzonline", "Turon Telecom", "Sarkor"], "Login yoki shartnoma", document.getElementById("srv-internet"));
-        else selectService("mobile", ["Uzmobile", "Beeline", "Ucell", "Mobiuz"], "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
+        if (p.category === "electric") selectService("electric", SERVICE_PROVIDERS.electric, "Shaxsiy hisob raqam", document.getElementById("srv-electric"));
+        else if (p.category === "gas") selectService("gas", SERVICE_PROVIDERS.gas, "Abonent hisob raqami", document.getElementById("srv-gas"));
+        else if (p.category === "internet") selectService("internet", SERVICE_PROVIDERS.internet, "Login yoki shartnoma", document.getElementById("srv-internet"));
+        else selectService("mobile", SERVICE_PROVIDERS.mobile, "Telefon raqami (+998...)", document.getElementById("srv-mobile"));
 
         if (p.provider) document.getElementById("payProvider").value = p.provider;
         if (p.account) document.getElementById("payAccount").value = p.account;

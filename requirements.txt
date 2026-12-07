@@ -4,3 +4,4 @@ fpdf2
 qrcode[pil]
 edge-tts
 cryptography
+psycopg2-binary

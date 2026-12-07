@@ -29,12 +29,23 @@ from fpdf import FPDF
 from PIL import Image, ImageDraw
 from pydantic import BaseModel
 
+try:
+    import psycopg2
+    import psycopg2.extras
+except ImportError:
+    psycopg2 = None
+
 app = FastAPI(title="Yagona Bank — Enterprise Security FinTech")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "bank.db")
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
 ENV_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+
+RAW_DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+if RAW_DATABASE_URL.startswith("postgres://"):
+    RAW_DATABASE_URL = "postgresql://" + RAW_DATABASE_URL[len("postgres://"):]
+USE_POSTGRES = bool(RAW_DATABASE_URL and psycopg2 is not None)
 
 SESSION_TTL_SECONDS = 900
 PBKDF2_ITERATIONS = 260_000
@@ -79,6 +90,117 @@ login_failures: dict[str, dict] = defaultdict(lambda: {"count": 0, "locked_until
 pending_otps: dict[int, dict] = {}
 bio_reg_challenges: dict[int, dict] = {}
 bio_login_challenges: dict[str, dict] = {}
+autopay_low_bal_notified: set[tuple[int, str]] = set()
+
+TABLES_WITH_SERIAL_ID = {
+    "users",
+    "user_biometrics",
+    "user_cards",
+    "user_templates",
+    "user_autopays",
+    "user_transactions",
+    "user_orders",
+    "user_audit_logs",
+}
+
+
+class DBCursorWrapper:
+    def __init__(self, cur, lastrowid=None):
+        self._cur = cur
+        self.lastrowid = lastrowid if lastrowid is not None else getattr(cur, "lastrowid", None)
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+
+class DBConnectionWrapper:
+    def __init__(self):
+        self.in_transaction = False
+        if USE_POSTGRES:
+            conn_str = RAW_DATABASE_URL
+            if "sslmode=" not in conn_str and "localhost" not in conn_str and "127.0.0.1" not in conn_str:
+                sep = "&" if "?" in conn_str else "?"
+                conn_str = f"{conn_str}{sep}sslmode=require"
+            self._conn = psycopg2.connect(conn_str)
+            self._conn.autocommit = True
+        else:
+            self._conn = sqlite3.connect(DB_PATH, timeout=20.0, isolation_level=None)
+            self._conn.row_factory = sqlite3.Row
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            if exc_type and self.in_transaction:
+                self.execute("ROLLBACK")
+        except Exception:
+            pass
+        self._conn.close()
+
+    def execute(self, sql: str, params: tuple = ()):
+        clean_sql = sql.strip()
+        upper_sql = clean_sql.upper()
+
+        if upper_sql in ("BEGIN", "BEGIN IMMEDIATE"):
+            if USE_POSTGRES:
+                self._conn.autocommit = False
+            else:
+                self._conn.execute("BEGIN IMMEDIATE")
+            self.in_transaction = True
+            return DBCursorWrapper(None)
+
+        if upper_sql == "COMMIT":
+            if USE_POSTGRES:
+                self._conn.commit()
+                self._conn.autocommit = True
+            else:
+                self._conn.execute("COMMIT")
+            self.in_transaction = False
+            return DBCursorWrapper(None)
+
+        if upper_sql == "ROLLBACK":
+            if USE_POSTGRES:
+                self._conn.rollback()
+                self._conn.autocommit = True
+            else:
+                self._conn.execute("ROLLBACK")
+            self.in_transaction = False
+            return DBCursorWrapper(None)
+
+        if USE_POSTGRES:
+            pg_sql = clean_sql.replace("?", "%s")
+            last_id = None
+            if upper_sql.startswith("INSERT INTO ") and "RETURNING" not in upper_sql:
+                parts = pg_sql.split()
+                if len(parts) >= 3:
+                    tbl = parts[2].split("(")[0].strip('"')
+                    if tbl in TABLES_WITH_SERIAL_ID:
+                        pg_sql = pg_sql.rstrip(";") + " RETURNING id"
+                        cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+                        cur.execute(pg_sql, params)
+                        row = cur.fetchone()
+                        if row and "id" in row:
+                            last_id = row["id"]
+                        return DBCursorWrapper(cur, last_id)
+
+            cur = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+            cur.execute(pg_sql, params)
+            return DBCursorWrapper(cur, last_id)
+
+        cur = self._conn.execute(clean_sql, params)
+        return DBCursorWrapper(cur)
+
+    def executemany(self, sql: str, seq_of_params):
+        for p in seq_of_params:
+            self.execute(sql, p)
+
+
+def get_db():
+    return DBConnectionWrapper()
 
 
 def b64url_encode(data: bytes) -> str:
@@ -181,7 +303,7 @@ async def security_middleware(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         now = time.time()
         recent = [t for t in ip_requests[client_ip] if now - t < 60.0]
-        if len(recent) >= 80:
+        if len(recent) >= 90:
             return Response(
                 content=json.dumps({"detail": "Juda ko'p so'rov yuborildi. 1 daqiqa kuting."}),
                 status_code=429,
@@ -197,7 +319,7 @@ async def security_middleware(request: Request, call_next):
         "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
     )
     response.headers["Permissions-Policy"] = (
-        "publickey-credentials-get=(self), publickey-credentials-create=(self), camera=(self)"
+        "publickey-credentials-get=(self), publickey-credentials-create=(self)"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -351,12 +473,6 @@ def send_telegram_message(bot_token: str, chat_id: str, text: str) -> tuple[bool
     return telegram_api_post(bot_token, "sendMessage", {"chat_id": cid, "text": text})
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=20.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
 def get_central_bot_token() -> str:
     if ENV_BOT_TOKEN:
         return ENV_BOT_TOKEN
@@ -374,10 +490,17 @@ def set_central_bot_token(token: str):
         return
     enc = encrypt_sensitive(t)
     with get_db() as conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO platform_config (key, value) VALUES ('central_bot_token', ?)",
-            (enc,),
-        )
+        if USE_POSTGRES:
+            conn.execute(
+                """INSERT INTO platform_config (key, value) VALUES (?, ?)
+                   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
+                ("central_bot_token", enc),
+            )
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO platform_config (key, value) VALUES (?, ?)",
+                ("central_bot_token", enc),
+            )
 
 
 def log_audit(user_id: int, event: str, detail: str, ip: str = "127.0.0.1", level: str = "info"):
@@ -390,6 +513,7 @@ def log_audit(user_id: int, event: str, detail: str, ip: str = "127.0.0.1", leve
 
 
 def init_db():
+    pk_col = "SERIAL PRIMARY KEY" if USE_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
     with get_db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS platform_config (
@@ -397,9 +521,9 @@ def init_db():
                 value TEXT NOT NULL
             )
         """)
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 phone TEXT UNIQUE NOT NULL,
                 full_name TEXT NOT NULL,
                 pin_salt TEXT NOT NULL,
@@ -414,14 +538,17 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
-        try:
-            conn.execute("ALTER TABLE users ADD COLUMN cashback_balance INTEGER NOT NULL DEFAULT 0")
-        except sqlite3.OperationalError:
-            pass
+        if USE_POSTGRES:
+            conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cashback_balance INTEGER NOT NULL DEFAULT 0")
+        else:
+            try:
+                conn.execute("ALTER TABLE users ADD COLUMN cashback_balance INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
 
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_biometrics (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 credential_id TEXT UNIQUE NOT NULL,
                 public_key_b64 TEXT NOT NULL DEFAULT '',
@@ -430,9 +557,9 @@ def init_db():
             )
         """)
 
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_cards (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 bank TEXT NOT NULL,
                 card_type TEXT NOT NULL,
@@ -445,14 +572,18 @@ def init_db():
                 frozen INTEGER NOT NULL DEFAULT 0
             )
         """)
-        for col_sql in [
-            "ALTER TABLE user_cards ADD COLUMN card_encrypted TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE user_cards ADD COLUMN card_hash TEXT NOT NULL DEFAULT ''",
-        ]:
-            try:
-                conn.execute(col_sql)
-            except sqlite3.OperationalError:
-                pass
+        if USE_POSTGRES:
+            conn.execute("ALTER TABLE user_cards ADD COLUMN IF NOT EXISTS card_encrypted TEXT NOT NULL DEFAULT ''")
+            conn.execute("ALTER TABLE user_cards ADD COLUMN IF NOT EXISTS card_hash TEXT NOT NULL DEFAULT ''")
+        else:
+            for col_sql in [
+                "ALTER TABLE user_cards ADD COLUMN card_encrypted TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE user_cards ADD COLUMN card_hash TEXT NOT NULL DEFAULT ''",
+            ]:
+                try:
+                    conn.execute(col_sql)
+                except sqlite3.OperationalError:
+                    pass
 
         legacy_rows = conn.execute(
             "SELECT id, card_digits FROM user_cards WHERE card_digits != '' AND card_digits != 'ENCRYPTED'"
@@ -464,9 +595,9 @@ def init_db():
                 (encrypt_sensitive(raw_digits), blind_index_hash(raw_digits), r["id"]),
             )
 
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_templates (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 alias TEXT NOT NULL,
                 icon TEXT NOT NULL DEFAULT '👤',
@@ -481,9 +612,26 @@ def init_db():
             )
         """)
 
-        conn.execute("""
+        conn.execute(f"""
+            CREATE TABLE IF NOT EXISTS user_autopays (
+                id {pk_col},
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                card_id INTEGER NOT NULL,
+                category TEXT NOT NULL DEFAULT 'mobile',
+                provider TEXT NOT NULL DEFAULT '',
+                account TEXT NOT NULL DEFAULT '',
+                amount INTEGER NOT NULL DEFAULT 0,
+                day_of_month INTEGER NOT NULL DEFAULT 1,
+                active INTEGER NOT NULL DEFAULT 1,
+                last_paid_ym TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_transactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 tx_type TEXT NOT NULL,
                 category TEXT NOT NULL,
@@ -493,9 +641,9 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 bank TEXT NOT NULL,
                 address TEXT NOT NULL,
@@ -512,9 +660,9 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
-        conn.execute("""
+        conn.execute(f"""
             CREATE TABLE IF NOT EXISTS user_audit_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {pk_col},
                 user_id INTEGER NOT NULL,
                 event TEXT NOT NULL,
                 detail TEXT NOT NULL,
@@ -524,7 +672,8 @@ def init_db():
             )
         """)
 
-        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+        if cnt_row["cnt"] == 0:
             now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
             salt = secrets.token_hex(16)
             cur = conn.execute(
@@ -541,11 +690,12 @@ def init_db():
                 ),
             )
             demo_uid = cur.lastrowid
+            card1_id = None
             for bank_name, c_type, digits, bal, theme in [
                 ("Xalq banki (Pensiya)", "Humo", "9860120145894521", 1450000, "emerald"),
                 ("Kapitalbank", "Uzcard", "8600490277311094", 620000, "blue"),
             ]:
-                conn.execute(
+                c_cur = conn.execute(
                     """INSERT INTO user_cards (user_id, bank, card_type, card_digits, card_encrypted, card_hash, card_masked, balance, theme, frozen)
                        VALUES (?, ?, ?, 'ENCRYPTED', ?, ?, ?, ?, ?, 0)""",
                     (
@@ -559,6 +709,9 @@ def init_db():
                         theme,
                     ),
                 )
+                if card1_id is None:
+                    card1_id = c_cur.lastrowid
+
             conn.execute(
                 """INSERT INTO user_templates (user_id, alias, icon, target_type, card_encrypted, card_masked, default_amount, created_at)
                    VALUES (?, 'Kapitalbank kartam', '💳', 'transfer', ?, '8600 49** **** 1094', 100000, ?)""",
@@ -569,6 +722,12 @@ def init_db():
                    VALUES (?, 'Uy sveti', '⚡', 'pay', 'electric', 'Hududiy elektr tarmoqlari', '01234567', 50000, ?)""",
                 (demo_uid, now_str),
             )
+            if card1_id:
+                conn.execute(
+                    """INSERT INTO user_autopays (user_id, title, card_id, category, provider, account, amount, day_of_month, active, last_paid_ym, created_at)
+                       VALUES (?, 'Uy interneti (Oylik)', ?, 'internet', 'Uzonline', '712004589', 99000, 10, 1, ?, ?)""",
+                    (demo_uid, card1_id, datetime.now().strftime("%Y-%m"), now_str),
+                )
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                    VALUES (?, 'in', 'pension', 'Pensiya jamg''armasi (Oylik)', 'Xalq banki (Pensiya)', 1450000, ?)""",
@@ -663,6 +822,16 @@ class AddTemplateReq(BaseModel):
     provider: str = ""
     account: str = ""
     default_amount: int = 0
+
+
+class AddAutopayReq(BaseModel):
+    title: str
+    card_id: int
+    category: str
+    provider: str
+    account: str
+    amount: int
+    day_of_month: int = 1
 
 
 class TopupReq(BaseModel):
@@ -923,7 +1092,7 @@ def login_user(data: LoginReq, request: Request):
     return {"ok": True, "token": token, "phone": user["phone"], "full_name": user["full_name"]}
 
 
-# --- Biometrik Autentifikatsiya (WebAuthn) ---
+# --- Biometrik Autentifikatsiya (WebAuthn: Barmoq izi / FaceID) ---
 
 @app.post("/api/biometric/register-options")
 def biometric_register_options(request: Request, x_token: Optional[str] = Header(None)):
@@ -1071,20 +1240,156 @@ def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     return {"ok": True}
 
 
-# --- Foydalanuvchi holati, Kartalar, Mening QR-kodim va Shablonlar ---
+# --- Oylik Avtoto'lovlar (Autopayments) ---
+
+def process_due_autopays_for_user(uid: int) -> list[str]:
+    now = datetime.now()
+    current_ym = now.strftime("%Y-%m")
+    today_day = now.day
+    paid_titles = []
+
+    with get_db() as conn:
+        due_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM user_autopays WHERE user_id = ? AND active = 1 AND day_of_month <= ? AND last_paid_ym != ?",
+                (uid, today_day, current_ym),
+            ).fetchall()
+        ]
+
+    for ap in due_rows:
+        try:
+            execute_payment_db(
+                uid,
+                ap["card_id"],
+                ap["category"],
+                ap["provider"],
+                ap["account"],
+                ap["amount"],
+                "autopay-system",
+                title_prefix=f"Avtoto'lov ({ap['title']}): ",
+            )
+            with get_db() as conn:
+                conn.execute("UPDATE user_autopays SET last_paid_ym = ? WHERE id = ?", (current_ym, ap["id"]))
+            paid_titles.append(ap["title"])
+        except HTTPException:
+            key = (ap["id"], current_ym)
+            if key not in autopay_low_bal_notified:
+                autopay_low_bal_notified.add(key)
+                log_audit(uid, "Avtoto'lov kechiktirildi", f"{ap['title']}: kartada mablag' yetarli emas", "autopay-system", "warning")
+                notify_user_tg(
+                    uid,
+                    "⚠️ YAGONA BANK — AVTOTO'LOV ESLATMASI",
+                    f"Oylik avtoto'lov ({ap['title']} — {format_balance(ap['amount'])}) uchun kartada mablag' yetarli bo'lmadi.",
+                )
+
+    return paid_titles
+
+
+@app.post("/api/autopays/add")
+def add_autopay(data: AddAutopayReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    title = sanitize_text(data.title, 45)
+    if len(title) < 2:
+        raise HTTPException(status_code=400, detail="Avtoto'lov nomini kiriting (masalan: Uy interneti)")
+    if not data.account.strip():
+        raise HTTPException(status_code=400, detail="Telefon raqami yoki hisob raqamini kiriting")
+    if data.amount < 1000:
+        raise HTTPException(status_code=400, detail="Minimal summa: 1 000 so'm")
+    if data.day_of_month < 1 or data.day_of_month > 28:
+        raise HTTPException(status_code=400, detail="To'lov kuni 1 dan 28 gacha bo'lishi kerak")
+
+    with get_db() as conn:
+        c = conn.execute("SELECT id FROM user_cards WHERE id = ? AND user_id = ?", (data.card_id, uid)).fetchone()
+        if not c:
+            raise HTTPException(status_code=404, detail="Tanlangan karta topilmadi")
+
+        now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+        conn.execute(
+            """INSERT INTO user_autopays (user_id, title, card_id, category, provider, account, amount, day_of_month, active, last_paid_ym, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?)""",
+            (
+                uid,
+                title,
+                data.card_id,
+                sanitize_text(data.category, 20) or "mobile",
+                sanitize_text(data.provider, 45) or "Uzmobile",
+                sanitize_text(data.account, 40),
+                data.amount,
+                data.day_of_month,
+                now_str,
+            ),
+        )
+
+    log_audit(uid, "Avtoto'lov qo'shildi", f"{title}: {format_balance(data.amount)} (har oy {data.day_of_month}-sana)", get_client_ip(request), "success")
+    return {"ok": True}
+
+
+@app.post("/api/autopays/{ap_id}/toggle")
+def toggle_autopay(ap_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        row = conn.execute("SELECT active FROM user_autopays WHERE id = ? AND user_id = ?", (ap_id, uid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Avtoto'lov topilmadi")
+        new_state = 0 if row["active"] else 1
+        conn.execute("UPDATE user_autopays SET active = ? WHERE id = ? AND user_id = ?", (new_state, ap_id, uid))
+    return {"ok": True, "active": bool(new_state)}
+
+
+@app.post("/api/autopays/{ap_id}/run-now")
+def run_autopay_now(ap_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+    with get_db() as conn:
+        ap = conn.execute("SELECT * FROM user_autopays WHERE id = ? AND user_id = ?", (ap_id, uid)).fetchone()
+    if not ap:
+        raise HTTPException(status_code=404, detail="Avtoto'lov topilmadi")
+
+    _, cashback = calculate_payment_economics(ap["category"], ap["amount"])
+    execute_payment_db(
+        uid,
+        ap["card_id"],
+        ap["category"],
+        ap["provider"],
+        ap["account"],
+        ap["amount"],
+        client_ip,
+        title_prefix=f"Avtoto'lov ({ap['title']}): ",
+    )
+    current_ym = datetime.now().strftime("%Y-%m")
+    with get_db() as conn:
+        conn.execute("UPDATE user_autopays SET last_paid_ym = ? WHERE id = ?", (current_ym, ap_id))
+    return {"ok": True, "cashback": cashback}
+
+
+@app.delete("/api/autopays/{ap_id}")
+def delete_autopay(ap_id: int, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        conn.execute("DELETE FROM user_autopays WHERE id = ? AND user_id = ?", (ap_id, uid))
+    return {"ok": True}
+
+
+# --- Foydalanuvchi holati, Kartalar, Shablonlar va Karta egasini aniqlash ---
 
 @app.get("/api/state")
 def get_state(request: Request, x_token: Optional[str] = Header(None)):
     uid = get_current_user_id(x_token, request)
+    auto_paid_now = process_due_autopays_for_user(uid)
     central_token = get_central_bot_token()
+
     with get_db() as conn:
         u = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         cards_raw = [dict(r) for r in conn.execute("SELECT * FROM user_cards WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
         tpl_raw = [dict(r) for r in conn.execute("SELECT * FROM user_templates WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
+        ap_raw = [dict(r) for r in conn.execute("SELECT * FROM user_autopays WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
         txs = [dict(r) for r in conn.execute("SELECT * FROM user_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25", (uid,)).fetchall()]
         orders = [dict(r) for r in conn.execute("SELECT * FROM user_orders WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
-        bio_count = conn.execute("SELECT COUNT(*) FROM user_biometrics WHERE user_id = ?", (uid,)).fetchone()[0]
+        bio_cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM user_biometrics WHERE user_id = ?", (uid,)).fetchone()
+        bio_count = bio_cnt_row["cnt"] if bio_cnt_row else 0
 
+    card_map = {}
     cards = []
     for c in cards_raw:
         decrypted_digits = decrypt_sensitive(c.get("card_encrypted", "")) or c.get("card_digits", "")
@@ -1093,6 +1398,12 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         c.pop("card_encrypted", None)
         c.pop("card_hash", None)
         cards.append(c)
+        card_map[c["id"]] = c["bank"]
+
+    autopays = []
+    for ap in ap_raw:
+        ap["card_name"] = card_map.get(ap["card_id"], "Karta")
+        autopays.append(ap)
 
     templates = []
     for t in tpl_raw:
@@ -1120,41 +1431,16 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
             "transfer_limit": u["transfer_limit"],
             "cashback_balance": u["cashback_balance"],
             "biometric_count": bio_count,
+            "db_engine": "postgresql" if USE_POSTGRES else "sqlite",
         },
         "total_balance": total_balance,
         "cards": cards,
         "templates": templates,
+        "autopays": autopays,
+        "auto_paid_now": auto_paid_now,
         "transactions": txs,
         "orders": orders,
         "mobile_url": get_public_base_url(request),
-    }
-
-
-@app.get("/api/cards/{card_id}/qr-data")
-def get_card_qr_data(card_id: int, request: Request, x_token: Optional[str] = Header(None)):
-    uid = get_current_user_id(x_token, request)
-    with get_db() as conn:
-        u = conn.execute("SELECT full_name FROM users WHERE id = ?", (uid,)).fetchone()
-        c = conn.execute("SELECT * FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid)).fetchone()
-
-    if not c or not u:
-        raise HTTPException(status_code=404, detail="Karta topilmadi")
-
-    digits = decrypt_sensitive(c["card_encrypted"]) or c["card_digits"]
-    qr_payload = f"YAGONA_PAY:{digits}"
-    qr_img = qrcode.make(qr_payload).get_image()
-    buf = io.BytesIO()
-    qr_img.save(buf, format="PNG")
-    b64_img = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-
-    return {
-        "qr_base64": b64_img,
-        "holder": u["full_name"],
-        "bank": c["bank"],
-        "card_type": c["card_type"],
-        "card_masked": c["card_masked"],
-        "card_full": format_card_full(digits),
-        "card_digits": digits,
     }
 
 
@@ -1436,6 +1722,7 @@ def delete_card(card_id: int, request: Request, x_token: Optional[str] = Header(
         if not c:
             raise HTTPException(status_code=404, detail="Karta topilmadi")
         conn.execute("DELETE FROM user_cards WHERE id = ? AND user_id = ?", (card_id, uid))
+        conn.execute("DELETE FROM user_autopays WHERE card_id = ? AND user_id = ?", (card_id, uid))
 
     log_audit(uid, "Karta o'chirildi", f"{c['bank']} ({c['card_masked']})", client_ip, "warning")
     return {"ok": True}
@@ -1519,7 +1806,16 @@ def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, 
     )
 
 
-def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str, account: str, amount: int, client_ip: str):
+def execute_payment_db(
+    uid: int,
+    from_card_id: int,
+    category: str,
+    provider: str,
+    account: str,
+    amount: int,
+    client_ip: str,
+    title_prefix: str = "",
+):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
     safe_prov = sanitize_text(provider, 50)
     safe_acc = sanitize_text(account, 40)
@@ -1545,10 +1841,11 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
                 conn.execute("UPDATE users SET cashback_balance = cashback_balance + ? WHERE id = ?", (cashback, uid))
 
             cb_note = f" • +{format_balance(cashback)} keshbek" if cashback > 0 else ""
+            tx_title = f"{title_prefix}{safe_prov} ({safe_acc}){cb_note}"
             conn.execute(
                 """INSERT INTO user_transactions (user_id, tx_type, category, title, card_info, amount, created_at)
                    VALUES (?, 'out', ?, ?, ?, ?, ?)""",
-                (uid, sanitize_text(category, 20), f"{safe_prov} ({safe_acc}){cb_note}", c["bank"], total_debit, now_str),
+                (uid, sanitize_text(category, 20), tx_title, c["bank"], total_debit, now_str),
             )
             conn.execute("COMMIT")
         except Exception:
@@ -1558,7 +1855,7 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
 
     log_audit(
         uid,
-        "To'lov bajarildi",
+        "Avtoto'lov bajarildi" if title_prefix else "To'lov bajarildi",
         f"{safe_prov} [{safe_acc}]: {format_balance(amount)} (Keshbek: +{format_balance(cashback)})",
         client_ip,
         "success",
@@ -1566,7 +1863,7 @@ def execute_payment_db(uid: int, from_card_id: int, category: str, provider: str
     notify_user_tg(
         uid,
         "🧾 YAGONA BANK — TO'LOV KVITANSIYASI",
-        f"Xizmat: {safe_prov}\nHisob raqam: {safe_acc}\nSumma: {format_balance(amount)}\nKomissiya: {format_balance(fee)}\nKeshbek: +{format_balance(cashback)}",
+        f"Xizmat: {title_prefix}{safe_prov}\nHisob raqam: {safe_acc}\nSumma: {format_balance(amount)}\nKomissiya: {format_balance(fee)}\nKeshbek: +{format_balance(cashback)}",
     )
 
 
@@ -1956,7 +2253,7 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
     return {"ok": True}
 
 
-# --- Aqlli Ovozli AI-Bankir (NLU + Yaqinlarim shablonlari), Audit va QR-kodli PDF ---
+# --- Aqlli Ovozli AI-Bankir (NLU + Yaqinlarim shablonlari + Avtoto'lovlar) ---
 
 def extract_uzbek_amount(text: str) -> Optional[int]:
     m_mln = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:million|mln)", text)
@@ -1981,6 +2278,9 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         return {"action": "theme_dark", "reply": "Tungi rejim yoqildi."}
     if any(w in text for w in ["kunduzgi", "oq fon", "yorug'", "yorug", "light"]):
         return {"action": "theme_light", "reply": "Kunduzgi rejim yoqildi."}
+
+    if any(w in text for w in ["avtoto'lov", "avtotolov", "avto to'lov", "avto tolov"]):
+        return {"action": "tab_payments", "reply": "To'lovlar va oylik avtoto'lovlar bo'limi ochildi."}
 
     if any(w in text for w in ["keshbek", "cashback", "bonus"]):
         with get_db() as conn:
@@ -2078,18 +2378,15 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
             "reply": f"{prov} uchun to'lov oynasi ochildi. Ma'lumotlarni tekshirib tasdiqlang.",
         }
 
-    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat"]):
+    if any(w in text for w in ["ma'lumotnoma", "malumotnoma", "spravka", "hujjat", "qr"]):
         return {"action": "tab_qr", "reply": "QR va Elektron ma'lumotnomalar bo'limi ochildi."}
-
-    if "qr" in text:
-        return {"action": "open_my_qr", "reply": "Sizning shaxsiy QR-kodingiz ochildi."}
 
     if any(w in text for w in ["oson", "katta"]):
         return {"action": "easy_mode", "reply": "Keksalar uchun Oson rejim yoqildi."}
 
     return {
         "action": "speak",
-        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', '50 ming so'm o'tkazish', 'Mening QR kodim' yoki saqlangan yaqiningiz ismini ayting.",
+        "reply": "Buyruqni tushunmadim. Masalan: 'Balansim qancha', '50 ming so'm o'tkazish', 'Avtoto'lovlar' yoki saqlangan yaqiningiz ismini ayting.",
     }
 
 
