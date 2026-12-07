@@ -96,7 +96,7 @@
       display: flex;
       justify-content: center;
       align-items: center;
-      padding: 16px;
+      padding: 14px;
       overflow-y: auto;
     }
     .auth-screen.hidden { display: none; }
@@ -105,13 +105,13 @@
       width: 100%;
       max-width: 390px;
       background: var(--surface);
-      padding: 24px 20px;
+      padding: 22px 18px;
       border-radius: 24px;
       box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
       border: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
 
     .auth-logo { display: flex; align-items: center; gap: 10px; }
@@ -163,12 +163,76 @@
     }
     input:focus, select:focus { border-color: var(--primary); }
 
-    .pin-only-input {
-      text-align: center;
-      font-size: 1.5em;
-      letter-spacing: 10px;
+    /* Visual 4-Digit PIN Boxes & Large Tactile Keypad */
+    .pin-dots-row {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      margin: 4px 0;
+    }
+    .pin-dot-box {
+      width: 52px;
+      height: 56px;
+      border-radius: 14px;
+      border: 2px solid var(--border);
+      background: var(--surface-alt);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.6em;
       font-weight: 800;
-      padding: 15px 14px;
+      color: var(--primary);
+      transition: transform 0.12s, border-color 0.15s;
+    }
+    .pin-dot-box.filled {
+      border-color: var(--primary);
+      background: rgba(26, 115, 232, 0.1);
+      transform: scale(1.04);
+    }
+
+    .big-keypad {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 2px;
+    }
+    .key-btn {
+      height: 58px;
+      border-radius: 16px;
+      border: 1.5px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 1.45em;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+      transition: background 0.1s, transform 0.08s;
+    }
+    body.easy-mode .key-btn { height: 66px; font-size: 1.6em; }
+    .key-btn:active {
+      background: var(--primary);
+      color: #ffffff;
+      transform: scale(0.95);
+    }
+    .key-btn.action-key {
+      font-size: 0.92em;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .bio-login-btn {
+      background: linear-gradient(135deg, #059669, #10b981);
+      color: #ffffff !important;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 0.98em;
+      padding: 14px 16px;
+      box-shadow: 0 6px 16px rgba(16, 185, 129, 0.28);
     }
 
     .btn {
@@ -592,7 +656,7 @@
     <span id="smsText"></span>
   </div>
 
-  <!-- Kirish Ekrani (Ro'yxatdan o'tgandan so'ng faqat PIN-kod qoladi) -->
+  <!-- Kirish Ekrani (Ro'yxatdan o'tgandan so'ng faqat PIN va Barmoq izi qoladi) -->
   <div class="auth-screen" id="authScreen">
     <div class="auth-card">
       <div class="auth-logo">
@@ -609,23 +673,54 @@
       </div>
 
       <!-- Login Form -->
-      <div id="loginForm" style="display: flex; flex-direction: column; gap: 12px;">
+      <div id="loginForm" style="display: flex; flex-direction: column; gap: 11px;">
         <div id="loginPhoneGroup" style="display: flex; flex-direction: column; gap: 6px;">
           <label style="font-size: 0.82em; font-weight: 700;">Telefon raqami:</label>
           <input type="tel" id="loginPhone" value="+998 90 123-45-67" placeholder="+998 90 123-45-67" />
         </div>
 
-        <label id="loginPinLabel" style="font-size: 0.85em; font-weight: 700;">4 xonali PIN-kod:</label>
-        <input type="password" id="loginPin" class="pin-only-input" maxlength="4" inputmode="numeric" placeholder="••••" onkeydown="if(event.key==='Enter') submitLogin()" />
+        <label id="loginPinLabel" style="font-size: 0.86em; font-weight: 700; text-align: center;">Kirish PIN-kodini tering:</label>
+
+        <!-- 4 ta yirik vizual PIN katakchasi -->
+        <div class="pin-dots-row" id="pinDotsRow">
+          <div class="pin-dot-box" id="pinBox0"></div>
+          <div class="pin-dot-box" id="pinBox1"></div>
+          <div class="pin-dot-box" id="pinBox2"></div>
+          <div class="pin-dot-box" id="pinBox3"></div>
+        </div>
+
+        <input type="hidden" id="loginPin" value="" />
+
+        <!-- Ekrandagi yirik raqamli klaviatura -->
+        <div class="big-keypad" id="bigKeypad">
+          <button type="button" class="key-btn" onclick="pressPinKey('1')">1</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('2')">2</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('3')">3</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('4')">4</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('5')">5</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('6')">6</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('7')">7</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('8')">8</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('9')">9</button>
+          <button type="button" class="key-btn action-key" onclick="clearPinKeypad()">Tozalash</button>
+          <button type="button" class="key-btn" onclick="pressPinKey('0')">0</button>
+          <button type="button" class="key-btn action-key" onclick="backspacePinKey()">⌫</button>
+        </div>
 
         <div class="error-text" id="loginError"></div>
+
+        <!-- Barmoq izi / FaceID bilan kirish tugmasi -->
+        <button type="button" class="btn bio-login-btn" id="bioLoginBtn" style="display:none;" onclick="loginWithBiometric()">
+          👆 Barmoq izi / FaceID bilan kirish
+        </button>
+
         <button class="btn btn-primary" id="loginSubmitBtn" onclick="submitLogin()">Kirish</button>
 
         <button class="btn btn-outline btn-sm" id="demoLoginBtn" style="width: 100%;" onclick="fillDemoLogin()">
           ⚡ Demo akkaunt bilan kirish (1234)
         </button>
 
-        <button type="button" id="showRegLink" style="display:none; background:none; border:none; color:var(--muted); font-size:0.78em; text-decoration:underline; cursor:pointer; margin-top:4px;" onclick="unlockRegistrationTab()">
+        <button type="button" id="showRegLink" style="display:none; background:none; border:none; color:var(--muted); font-size:0.78em; text-decoration:underline; cursor:pointer; margin-top:2px;" onclick="unlockRegistrationTab()">
           Boshqa raqamga o‘tish
         </button>
       </div>
@@ -722,7 +817,6 @@
         <label style="font-size: 0.82em; font-weight: 700;">Qabul qiluvchi karta raqami (16 raqam):</label>
         <input type="text" id="txToCard" maxlength="19" placeholder="8600 0000 0000 0000" oninput="onTransferCardInput(this)" />
 
-        <!-- Avtomatik bank va qabul qiluvchi ismi ko'rsatkichi -->
         <div class="lookup-badge" id="txLookupBadge">
           <span id="txLookupOwner"></span>
           <span id="txLookupBank" style="font-size: 0.86em; opacity: 0.9;"></span>
@@ -829,8 +923,22 @@
       </div>
     </div>
 
-    <!-- 5. PROFIL VA TELEGRAM 2FA BO'LIMI -->
+    <!-- 5. PROFIL, BIOMETRIKA VA TELEGRAM 2FA BO'LIMI -->
     <div class="tab-view" id="view-profile">
+      <!-- Barmoq izi / FaceID sozlamasi -->
+      <div class="panel">
+        <div class="section-title">👆 Biometrik kirish (Barmoq izi / FaceID)</div>
+        <p id="bioSettingsDesc" style="font-size: 0.84em; color: var(--muted);">
+          PIN-kod terishga qiynalmaslik uchun telefon barmoq izi yoki yuz skaneri orqali 1 soniyada kirishni yoqing.
+        </p>
+        <button type="button" class="btn bio-login-btn" id="bioSetupBtn" onclick="registerBiometric()">
+          👆 Barmoq izi / FaceID ni ulash
+        </button>
+        <button type="button" class="btn btn-outline btn-sm" id="bioDisableBtn" style="display:none; width:100%; color:var(--danger); border-color:var(--danger);" onclick="disableBiometric()">
+          Biometrik kirishni o‘chirish
+        </button>
+      </div>
+
       <div class="panel">
         <div class="section-title">🛡️ Oila nazorati (2FA) va Telegram</div>
         <label style="font-size: 0.8em; font-weight: 700;">F.I.Sh.:</label>
@@ -1069,6 +1177,23 @@
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
+    // Base64URL <-> ArrayBuffer yordamchi funksiyalar (WebAuthn uchun)
+    function b64urlToBuf(b64url) {
+      const pad = "=".repeat((4 - (b64url.length % 4)) % 4);
+      const base64 = (b64url + pad).replace(/-/g, "+").replace(/_/g, "/");
+      const raw = atob(base64);
+      const arr = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+      return arr.buffer;
+    }
+
+    function bufToB64url(buf) {
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
     // Tungi / Kunduzgi rejim
     function applySavedTheme() {
       const savedTheme = localStorage.getItem("yb_theme") || "light";
@@ -1085,6 +1210,58 @@
       document.getElementById("themeBtn").textContent = next === "dark" ? "☀️" : "🌙";
     }
 
+    // Yirik raqamli klaviatura boshqaruvi
+    function updatePinDotsDisplay() {
+      const val = document.getElementById("loginPin").value;
+      for (let i = 0; i < 4; i++) {
+        const box = document.getElementById(`pinBox${i}`);
+        if (i < val.length) {
+          box.textContent = "●";
+          box.classList.add("filled");
+        } else {
+          box.textContent = "";
+          box.classList.remove("filled");
+        }
+      }
+    }
+
+    function pressPinKey(digit) {
+      const pinEl = document.getElementById("loginPin");
+      if (pinEl.value.length >= 4) return;
+      if (navigator.vibrate) navigator.vibrate(20);
+      pinEl.value += digit;
+      updatePinDotsDisplay();
+      if (pinEl.value.length === 4) {
+        setTimeout(() => submitLogin(), 120);
+      }
+    }
+
+    function backspacePinKey() {
+      const pinEl = document.getElementById("loginPin");
+      if (pinEl.value.length > 0) {
+        if (navigator.vibrate) navigator.vibrate(15);
+        pinEl.value = pinEl.value.slice(0, -1);
+        updatePinDotsDisplay();
+      }
+    }
+
+    function clearPinKeypad() {
+      const pinEl = document.getElementById("loginPin");
+      pinEl.value = "";
+      document.getElementById("loginError").textContent = "";
+      updatePinDotsDisplay();
+    }
+
+    // Klaviatura tugmalari bilan ham PIN terish imkoniyati
+    document.addEventListener("keydown", (e) => {
+      const authOpen = !document.getElementById("authScreen").classList.contains("hidden");
+      const loginVisible = document.getElementById("loginForm").style.display !== "none";
+      const activeTag = document.activeElement ? document.activeElement.tagName : "";
+      if (!authOpen || !loginVisible || activeTag === "INPUT") return;
+      if (/^[0-9]$/.test(e.key)) pressPinKey(e.key);
+      else if (e.key === "Backspace") backspacePinKey();
+    });
+
     async function computePinSig(phone, pin) {
       const raw = `${phone.trim()}:${pin.trim()}`;
       if (window.crypto && window.crypto.subtle) {
@@ -1097,6 +1274,9 @@
     function initAuthScreenState() {
       const isRegistered = localStorage.getItem("yb_registered") === "true";
       const savedPhone = localStorage.getItem("yb_saved_phone");
+      const bioEnabled = localStorage.getItem("yb_bio_enabled") === "true" && Boolean(localStorage.getItem("yb_bio_cred_id"));
+
+      clearPinKeypad();
 
       if (isRegistered && savedPhone) {
         document.getElementById("authTabsBox").style.display = "none";
@@ -1105,16 +1285,16 @@
         document.getElementById("loginPhoneGroup").style.display = "none";
         document.getElementById("demoLoginBtn").style.display = "none";
         document.getElementById("showRegLink").style.display = "block";
-        document.getElementById("loginPinLabel").style.textAlign = "center";
         document.getElementById("loginPinLabel").textContent = "Kirish PIN-kodini tering:";
         document.getElementById("loginPhone").value = savedPhone;
+        document.getElementById("bioLoginBtn").style.display = bioEnabled ? "flex" : "none";
       } else {
         document.getElementById("authTabsBox").style.display = "grid";
         document.getElementById("loginPhoneGroup").style.display = "flex";
         document.getElementById("demoLoginBtn").style.display = "block";
         document.getElementById("showRegLink").style.display = "none";
-        document.getElementById("loginPinLabel").style.textAlign = "left";
-        document.getElementById("loginPinLabel").textContent = "4 xonali PIN-kod:";
+        document.getElementById("bioLoginBtn").style.display = "none";
+        document.getElementById("loginPinLabel").textContent = "4 xonali PIN-kodni tering:";
       }
     }
     initAuthScreenState();
@@ -1122,6 +1302,8 @@
     function unlockRegistrationTab() {
       localStorage.removeItem("yb_registered");
       localStorage.removeItem("yb_pin_sig");
+      localStorage.removeItem("yb_bio_enabled");
+      localStorage.removeItem("yb_bio_cred_id");
       initAuthScreenState();
       switchAuthMode("register");
     }
@@ -1136,7 +1318,130 @@
     function fillDemoLogin() {
       document.getElementById("loginPhone").value = "+998 90 123-45-67";
       document.getElementById("loginPin").value = "1234";
+      updatePinDotsDisplay();
       submitLogin();
+    }
+
+    // --- Barmoq izi / FaceID (WebAuthn) funksiyalari ---
+    async function registerBiometric() {
+      if (!window.PublicKeyCredential || !navigator.credentials) {
+        return alert("Qurilmangiz yoki brauzeringiz barmoq izini qo'llab-quvvatlamaydi (HTTPS talab qilinadi).");
+      }
+      try {
+        const opts = await apiFetch("/api/biometric/register-options", { method: "POST" });
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64urlToBuf(opts.challenge_b64),
+            rp: { name: "Yagona Bank", id: window.location.hostname },
+            user: {
+              id: b64urlToBuf(opts.user_id_b64),
+              name: opts.user_name,
+              displayName: opts.user_display_name
+            },
+            pubKeyCredParams: [
+              { type: "public-key", alg: -7 },
+              { type: "public-key", alg: -257 }
+            ],
+            authenticatorSelection: {
+              authenticatorAttachment: "platform",
+              userVerification: "required",
+              residentKey: "preferred"
+            },
+            timeout: 60000,
+            attestation: "none"
+          }
+        });
+
+        let pubKeyB64 = "";
+        if (cred.response && typeof cred.response.getPublicKey === "function") {
+          const pkBuf = cred.response.getPublicKey();
+          if (pkBuf) pubKeyB64 = bufToB64url(pkBuf);
+        }
+
+        await apiFetch("/api/biometric/register", {
+          method: "POST",
+          body: JSON.stringify({
+            credential_id: cred.id,
+            public_key_b64: pubKeyB64,
+            device_label: navigator.platform || "Mobil qurilma"
+          })
+        });
+
+        localStorage.setItem("yb_bio_enabled", "true");
+        localStorage.setItem("yb_bio_cred_id", cred.id);
+        await loadState();
+        speakUzbek("Barmoq izi bilan kirish muvaffaqiyatli ulandi.");
+        alert("✅ Barmoq izi / FaceID muvaffaqiyatli ulandi! Endi ilovaga 1 soniyada kirishingiz mumkin.");
+      } catch (err) {
+        if (err.name === "NotAllowedError") {
+          alert("Biometrik tasdiqlash bekor qilindi.");
+        } else {
+          alert("Biometrik xato: " + err.message);
+        }
+      }
+    }
+
+    async function disableBiometric() {
+      if (!confirm("Barmoq izi / FaceID bilan kirishni o'chirmoqchimisiz?")) return;
+      try {
+        await apiFetch("/api/biometric/disable", { method: "DELETE" });
+        localStorage.removeItem("yb_bio_enabled");
+        localStorage.removeItem("yb_bio_cred_id");
+        await loadState();
+        alert("Biometrik kirish o'chirildi.");
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function loginWithBiometric() {
+      const savedPhone = localStorage.getItem("yb_saved_phone");
+      const credId = localStorage.getItem("yb_bio_cred_id");
+      const errEl = document.getElementById("loginError");
+      errEl.textContent = "";
+
+      if (!savedPhone || !credId) {
+        errEl.textContent = "Biometrik ma'lumot topilmadi. PIN-kod bilan kiring.";
+        return;
+      }
+
+      try {
+        const opts = await apiFetch("/api/biometric/login-options", {
+          method: "POST",
+          body: JSON.stringify({ phone: savedPhone, credential_id: credId })
+        });
+
+        const assertion = await navigator.credentials.get({
+          publicKey: {
+            challenge: b64urlToBuf(opts.challenge_b64),
+            rpId: window.location.hostname,
+            allowCredentials: [{ type: "public-key", id: b64urlToBuf(credId) }],
+            userVerification: "required",
+            timeout: 60000
+          }
+        });
+
+        const res = await apiFetch("/api/biometric/login", {
+          method: "POST",
+          body: JSON.stringify({
+            credential_id: assertion.id,
+            authenticator_data_b64: bufToB64url(assertion.response.authenticatorData),
+            client_data_b64: bufToB64url(assertion.response.clientDataJSON),
+            signature_b64: bufToB64url(assertion.response.signature)
+          })
+        });
+
+        await onLoginSuccess(res, null);
+        await loadState();
+      } catch (err) {
+        if (err.message === "USER_NOT_FOUND" || err.message === "BIO_NOT_REGISTERED") {
+          errEl.textContent = "Server yangilangan: bir marta 4 xonali PIN-kod bilan kiring.";
+        } else if (err.name === "NotAllowedError") {
+          errEl.textContent = "Barmoq izi tasdiqlanmadi. PIN-kod terishingiz mumkin.";
+        } else {
+          errEl.textContent = err.message;
+        }
+      }
     }
 
     function numberToUzbekWords(num) {
@@ -1205,7 +1510,7 @@
       let data = {};
       try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = { detail: raw }; }
 
-      if (res.status === 401 && url !== "/api/login" && url !== "/api/register") {
+      if (res.status === 401 && url !== "/api/login" && url !== "/api/register" && !url.startsWith("/api/biometric/login")) {
         authToken = null;
         document.getElementById("floatingAiBtn").classList.add("hidden");
         initAuthScreenState();
@@ -1244,7 +1549,7 @@
       errEl.textContent = "";
 
       if (pin.length !== 4) {
-        errEl.textContent = "4 xonali PIN-kodni kiriting";
+        errEl.textContent = "4 xonali PIN-kodni tering";
         return;
       }
 
@@ -1252,7 +1557,7 @@
       btn.textContent = "Tekshirilmoqda...";
       try {
         const res = await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ phone, pin }) });
-        document.getElementById("loginPin").value = "";
+        clearPinKeypad();
         await onLoginSuccess(res, pin);
         await loadState();
       } catch (err) {
@@ -1266,7 +1571,7 @@
                 method: "POST",
                 body: JSON.stringify({ full_name: savedName, phone, pin })
               });
-              document.getElementById("loginPin").value = "";
+              clearPinKeypad();
               await onLoginSuccess(regRes, pin);
               await loadState();
               return;
@@ -1275,11 +1580,13 @@
             }
           } else if (isPinOnly && savedSig && savedSig !== enteredSig) {
             errEl.textContent = "PIN-kod noto'g'ri!";
+            clearPinKeypad();
           } else {
             errEl.textContent = "Bu raqam ro'yxatdan o'tmagan. Avval ro'yxatdan o'ting.";
           }
         } else {
           errEl.textContent = err.message;
+          clearPinKeypad();
         }
       } finally {
         btn.disabled = false;
@@ -1309,7 +1616,6 @@
         try { await fetch("/api/logout", { method: "POST", headers: { "X-Token": authToken } }); } catch (e) {}
       }
       authToken = null;
-      document.getElementById("loginPin").value = "";
       document.getElementById("loginError").textContent = "";
       document.getElementById("floatingAiBtn").classList.add("hidden");
       initAuthScreenState();
@@ -1350,6 +1656,13 @@
 
       const tgChip = document.getElementById("tgStatusChip");
       tgChip.textContent = u.tg_connected ? "✈️ Telegram 2FA" : "🛡️ 2FA";
+
+      // Biometrik sozlamalar holati
+      const bioActiveOnDevice = localStorage.getItem("yb_bio_enabled") === "true" && (u.biometric_count > 0);
+      document.getElementById("bioDisableBtn").style.display = bioActiveOnDevice ? "block" : "none";
+      document.getElementById("bioSetupBtn").textContent = bioActiveOnDevice
+        ? "✅ Barmoq izi / FaceID ulangan (Qayta ulash)"
+        : "👆 Barmoq izi / FaceID ni ulash";
 
       // Yaqinlarim va Shablonlar panelini chizish
       const tplStrip = document.getElementById("templatesStrip");

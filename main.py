@@ -21,6 +21,8 @@ from typing import Optional
 import edge_tts
 import qrcode
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fpdf import FPDF
@@ -75,6 +77,18 @@ active_sessions: dict[str, dict] = {}
 ip_requests: dict[str, list[float]] = defaultdict(list)
 login_failures: dict[str, dict] = defaultdict(lambda: {"count": 0, "locked_until": 0.0})
 pending_otps: dict[int, dict] = {}
+bio_reg_challenges: dict[int, dict] = {}
+bio_login_challenges: dict[str, dict] = {}
+
+
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def b64url_decode(val: str) -> bytes:
+    s = val.strip()
+    s += "=" * (-len(s) % 4)
+    return base64.urlsafe_b64decode(s.encode("ascii"))
 
 
 def load_or_create_master_key() -> bytes:
@@ -181,6 +195,9 @@ async def security_middleware(request: Request, call_next):
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Content-Security-Policy"] = (
         "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"
+    )
+    response.headers["Permissions-Policy"] = (
+        "publickey-credentials-get=(self), publickey-credentials-create=(self)"
     )
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -403,6 +420,17 @@ def init_db():
             pass
 
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_biometrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                credential_id TEXT UNIQUE NOT NULL,
+                public_key_b64 TEXT NOT NULL DEFAULT '',
+                device_label TEXT NOT NULL DEFAULT 'Telefon',
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS user_cards (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -596,6 +624,24 @@ class LoginReq(BaseModel):
     pin: str
 
 
+class BioRegisterReq(BaseModel):
+    credential_id: str
+    public_key_b64: str = ""
+    device_label: str = "Telefon"
+
+
+class BioLoginOptsReq(BaseModel):
+    phone: str
+    credential_id: str
+
+
+class BioLoginVerifyReq(BaseModel):
+    credential_id: str
+    authenticator_data_b64: str
+    client_data_b64: str
+    signature_b64: str
+
+
 class AddCardReq(BaseModel):
     bank: str
     card_type: str
@@ -769,7 +815,7 @@ def serve_frontend():
     return FileResponse(INDEX_PATH)
 
 
-# --- Auth: Ro'yxatdan o'tish va Kirish (PBKDF2-HMAC-SHA256) ---
+# --- Auth: Ro'yxatdan o'tish va Kirish (PBKDF2-HMAC-SHA256 + WebAuthn Biometrics) ---
 
 @app.post("/api/register")
 def register_user(data: RegisterReq, request: Request):
@@ -877,6 +923,145 @@ def login_user(data: LoginReq, request: Request):
     return {"ok": True, "token": token, "phone": user["phone"], "full_name": user["full_name"]}
 
 
+# --- Biometrik Autentifikatsiya (WebAuthn: Barmoq izi / FaceID) ---
+
+@app.post("/api/biometric/register-options")
+def biometric_register_options(request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        u = conn.execute("SELECT phone, full_name FROM users WHERE id = ?", (uid,)).fetchone()
+    if not u:
+        raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi")
+
+    challenge = secrets.token_bytes(32)
+    bio_reg_challenges[uid] = {"challenge": challenge, "expires": time.time() + 120}
+    user_id_bytes = f"yb-user-{uid}".encode("utf-8")
+
+    return {
+        "challenge_b64": b64url_encode(challenge),
+        "user_id_b64": b64url_encode(user_id_bytes),
+        "user_name": u["phone"],
+        "user_display_name": u["full_name"],
+    }
+
+
+@app.post("/api/biometric/register")
+def biometric_register_complete(data: BioRegisterReq, request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    client_ip = get_client_ip(request)
+
+    rec = bio_reg_challenges.pop(uid, None)
+    if not rec or time.time() > rec["expires"]:
+        raise HTTPException(status_code=400, detail="Biometrik tasdiqlash vaqti tugadi. Qayta urining.")
+
+    cred_id = data.credential_id.strip()
+    if not cred_id:
+        raise HTTPException(status_code=400, detail="Biometrik kalit olinmadi")
+
+    now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
+    with get_db() as conn:
+        conn.execute("DELETE FROM user_biometrics WHERE credential_id = ?", (cred_id,))
+        conn.execute(
+            """INSERT INTO user_biometrics (user_id, credential_id, public_key_b64, device_label, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (uid, cred_id, data.public_key_b64.strip(), sanitize_text(data.device_label, 40), now_str),
+        )
+
+    log_audit(uid, "Biometrik himoya ulandi", "Barmoq izi / FaceID muvaffaqiyatli faollashtirildi", client_ip, "success")
+    return {"ok": True}
+
+
+@app.delete("/api/biometric/disable")
+def biometric_disable(request: Request, x_token: Optional[str] = Header(None)):
+    uid = get_current_user_id(x_token, request)
+    with get_db() as conn:
+        conn.execute("DELETE FROM user_biometrics WHERE user_id = ?", (uid,))
+    log_audit(uid, "Biometrik kirish o'chirildi", "Barmoq izi / FaceID olib tashlandi", get_client_ip(request), "warning")
+    return {"ok": True}
+
+
+@app.post("/api/biometric/login-options")
+def biometric_login_options(data: BioLoginOptsReq):
+    phone = normalize_phone(data.phone)
+    cred_id = data.credential_id.strip()
+    with get_db() as conn:
+        u = conn.execute("SELECT id FROM users WHERE phone = ?", (phone,)).fetchone()
+        if not u:
+            raise HTTPException(status_code=404, detail="USER_NOT_FOUND")
+        bio = conn.execute(
+            "SELECT id FROM user_biometrics WHERE user_id = ? AND credential_id = ?",
+            (u["id"], cred_id),
+        ).fetchone()
+        if not bio:
+            raise HTTPException(status_code=404, detail="BIO_NOT_REGISTERED")
+
+    challenge = secrets.token_bytes(32)
+    bio_login_challenges[cred_id] = {
+        "challenge": challenge,
+        "user_id": u["id"],
+        "expires": time.time() + 120,
+    }
+    return {"challenge_b64": b64url_encode(challenge), "credential_id": cred_id}
+
+
+@app.post("/api/biometric/login")
+def biometric_login_verify(data: BioLoginVerifyReq, request: Request):
+    client_ip = get_client_ip(request)
+    cred_id = data.credential_id.strip()
+    rec = bio_login_challenges.pop(cred_id, None)
+    if not rec or time.time() > rec["expires"]:
+        raise HTTPException(status_code=400, detail="Biometrik sessiya muddati tugadi. Qayta urining.")
+
+    try:
+        client_data_bytes = b64url_decode(data.client_data_b64)
+        client_data = json.loads(client_data_bytes.decode("utf-8"))
+        if client_data.get("type") != "webauthn.get":
+            raise ValueError("Noto'g'ri WebAuthn turi")
+        if not hmac.compare_digest(client_data.get("challenge", ""), b64url_encode(rec["challenge"])):
+            raise ValueError("Challenge mos kelmadi")
+
+        auth_data = b64url_decode(data.authenticator_data_b64)
+        if len(auth_data) < 37:
+            raise ValueError("Authenticator ma'lumoti qisqa")
+        flags = auth_data[32]
+        if not (flags & 0x01):
+            raise ValueError("Foydalanuvchi tasdig'i aniqlanmadi")
+
+        with get_db() as conn:
+            bio = conn.execute(
+                "SELECT * FROM user_biometrics WHERE user_id = ? AND credential_id = ?",
+                (rec["user_id"], cred_id),
+            ).fetchone()
+            user = conn.execute("SELECT * FROM users WHERE id = ?", (rec["user_id"],)).fetchone()
+
+        if not bio or not user:
+            raise HTTPException(status_code=404, detail="Biometrik yozuv topilmadi")
+
+        if bio["public_key_b64"]:
+            pub_bytes = b64url_decode(bio["public_key_b64"])
+            pub_key = serialization.load_der_public_key(pub_bytes)
+            sig_bytes = b64url_decode(data.signature_b64)
+            signed_payload = auth_data + hashlib.sha256(client_data_bytes).digest()
+            if isinstance(pub_key, ec.EllipticCurvePublicKey):
+                pub_key.verify(sig_bytes, signed_payload, ec.ECDSA(hashes.SHA256()))
+            else:
+                pub_key.verify(sig_bytes, signed_payload, padding.PKCS1v15(), hashes.SHA256())
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_audit(rec["user_id"], "Biometrik kirish xatosi", str(e)[:120], client_ip, "danger")
+        raise HTTPException(status_code=401, detail="Biometrik imzo tasdiqlanmadi")
+
+    token = secrets.token_urlsafe(32)
+    active_sessions[token] = {
+        "user_id": user["id"],
+        "expires": time.time() + SESSION_TTL_SECONDS,
+        "ua_hash": ua_fingerprint(request),
+    }
+    log_audit(user["id"], "Barmoq izi / FaceID kirish", f"{user['phone']} biometrik kirdi", client_ip, "success")
+    return {"ok": True, "token": token, "phone": user["phone"], "full_name": user["full_name"]}
+
+
 @app.post("/api/logout")
 def logout_user(request: Request, x_token: Optional[str] = Header(None)):
     if x_token and x_token in active_sessions:
@@ -898,6 +1083,7 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
         tpl_raw = [dict(r) for r in conn.execute("SELECT * FROM user_templates WHERE user_id = ? ORDER BY id ASC", (uid,)).fetchall()]
         txs = [dict(r) for r in conn.execute("SELECT * FROM user_transactions WHERE user_id = ? ORDER BY id DESC LIMIT 25", (uid,)).fetchall()]
         orders = [dict(r) for r in conn.execute("SELECT * FROM user_orders WHERE user_id = ? ORDER BY id DESC", (uid,)).fetchall()]
+        bio_count = conn.execute("SELECT COUNT(*) FROM user_biometrics WHERE user_id = ?", (uid,)).fetchone()[0]
 
     cards = []
     for c in cards_raw:
@@ -933,6 +1119,7 @@ def get_state(request: Request, x_token: Optional[str] = Header(None)):
             "tg_connected": tg_connected,
             "transfer_limit": u["transfer_limit"],
             "cashback_balance": u["cashback_balance"],
+            "biometric_count": bio_count,
         },
         "total_balance": total_balance,
         "cards": cards,
@@ -1799,7 +1986,6 @@ def process_voice_command(data: VoiceReq, request: Request, x_token: Optional[st
         notify_user_tg(uid, "🚨 YAGONA BANK — SOS OGOHLANTIRISH!", f"Karta ovozli buyruq orqali muzlatildi: {target['bank']}")
         return {"action": "refresh", "reply": f"Xavfsizlik uchun {target['bank']} kartasi zudlik bilan muzlatildi!"}
 
-    # Saqlangan "Yaqinlarim" shablonlari bo'yicha ovozli qidiruv
     with get_db() as conn:
         user_tpls = [dict(r) for r in conn.execute("SELECT * FROM user_templates WHERE user_id = ?", (uid,)).fetchall()]
     for tpl in user_tpls:
