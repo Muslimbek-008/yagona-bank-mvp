@@ -163,6 +163,14 @@
     }
     input:focus, select:focus { border-color: var(--primary); }
 
+    .pin-only-input {
+      text-align: center;
+      font-size: 1.5em;
+      letter-spacing: 10px;
+      font-weight: 800;
+      padding: 15px 14px;
+    }
+
     .btn {
       width: 100%;
       padding: 13px 16px;
@@ -181,7 +189,7 @@
     .btn-outline { background: transparent; color: var(--primary); border: 1.5px solid var(--primary); }
     .btn-sm { padding: 8px 11px; width: auto; font-size: 0.8em; border-radius: 10px; }
 
-    .error-text { color: var(--danger); font-size: 0.84em; font-weight: 600; min-height: 18px; }
+    .error-text { color: var(--danger); font-size: 0.84em; font-weight: 600; min-height: 18px; text-align: center; }
 
     /* Top Header */
     .topbar {
@@ -494,7 +502,6 @@
 </head>
 <body>
 
-  <!-- O'zbekcha ovozli AI uchun doimiy audio pleyer -->
   <audio id="uzTtsPlayer" preload="none"></audio>
 
   <div class="sms-toast" id="smsToast">
@@ -502,7 +509,7 @@
     <span id="smsText"></span>
   </div>
 
-  <!-- Oddiy Kirish Ekrani -->
+  <!-- Kirish Ekrani (Ro'yxatdan o'tgandan so'ng faqat PIN-kod qoladi) -->
   <div class="auth-screen" id="authScreen">
     <div class="auth-card">
       <div class="auth-logo">
@@ -519,25 +526,28 @@
       </div>
 
       <!-- Login Form -->
-      <div id="loginForm" style="display: flex; flex-direction: column; gap: 10px;">
-        <div id="welcomeBackBanner" style="display:none; background: var(--surface-alt); padding: 10px 12px; border-radius: 12px; font-size: 0.86em;">
-          Xush kelibsiz, <strong id="savedUserNameText"></strong>!
+      <div id="loginForm" style="display: flex; flex-direction: column; gap: 12px;">
+        <div id="loginPhoneGroup" style="display: flex; flex-direction: column; gap: 6px;">
+          <label style="font-size: 0.82em; font-weight: 700;">Telefon raqami:</label>
+          <input type="tel" id="loginPhone" value="+998 90 123-45-67" placeholder="+998 90 123-45-67" />
         </div>
-        <label style="font-size: 0.82em; font-weight: 700;">Telefon raqami:</label>
-        <input type="tel" id="loginPhone" value="+998 90 123-45-67" placeholder="+998 90 123-45-67" />
-        <label style="font-size: 0.82em; font-weight: 700;">4 xonali PIN-kod:</label>
-        <input type="password" id="loginPin" maxlength="4" inputmode="numeric" placeholder="••••" />
+
+        <label id="loginPinLabel" style="font-size: 0.85em; font-weight: 700;">4 xonali PIN-kod:</label>
+        <input type="password" id="loginPin" class="pin-only-input" maxlength="4" inputmode="numeric" placeholder="••••" onkeydown="if(event.key==='Enter') submitLogin()" />
+
         <div class="error-text" id="loginError"></div>
-        <button class="btn btn-primary" onclick="submitLogin()">Kirish</button>
+        <button class="btn btn-primary" id="loginSubmitBtn" onclick="submitLogin()">Kirish</button>
+
         <button class="btn btn-outline btn-sm" id="demoLoginBtn" style="width: 100%;" onclick="fillDemoLogin()">
           ⚡ Demo akkaunt bilan kirish (1234)
         </button>
-        <button type="button" id="showRegLink" style="display:none; background:none; border:none; color:var(--muted); font-size:0.8em; text-decoration:underline; cursor:pointer; margin-top:4px;" onclick="unlockRegistrationTab()">
-          Boshqa raqam / Yangi akkaunt ochish
+
+        <button type="button" id="showRegLink" style="display:none; background:none; border:none; color:var(--muted); font-size:0.78em; text-decoration:underline; cursor:pointer; margin-top:4px;" onclick="unlockRegistrationTab()">
+          Boshqa raqamga o‘tish
         </button>
       </div>
 
-      <!-- Register Form -->
+      <!-- Register Form (Faqat birinchi marta ochilganda ko'rinadi) -->
       <div id="registerForm" style="display: none; flex-direction: column; gap: 10px;">
         <label style="font-size: 0.82em; font-weight: 700;">Ism va familiyangiz (F.I.Sh.):</label>
         <input type="text" id="regName" placeholder="Masalan: Karimov Dilshod" />
@@ -729,7 +739,6 @@
         <label style="font-size: 0.8em; font-weight: 700;">2FA talab qilinadigan limit (so‘m):</label>
         <input type="number" id="profTransferLimit" />
 
-        <!-- Oddiy foydalanuvchi uchun 1-bosishda Telegram ulash -->
         <div class="tg-box">
           <strong style="color: var(--primary);">✈️ Telegram 2FA bildirishnomalari:</strong>
           <p style="font-size: 0.84em; color: var(--muted);">
@@ -746,7 +755,6 @@
             Telegramga test 2FA xabar yuborish
           </button>
 
-          <!-- Dasturchi (Admin) uchun markaziy bot sozlamasi -->
           <details style="margin-top: 4px;">
             <summary style="font-size: 0.8em; color: var(--muted); cursor: pointer;">⚙️ Admin: Markaziy Bot Token sozlamasi</summary>
             <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px;">
@@ -784,7 +792,7 @@
     <button class="nav-btn" id="nav-profile" onclick="switchTab('profile')"><span class="nav-ico">👤</span>Profil</button>
   </nav>
 
-  <!-- Karta hisobini to'ldirish modali (Real kartadan kartaga + Sinov) -->
+  <!-- Karta hisobini to'ldirish modali -->
   <div class="modal-backdrop" id="topupModal">
     <div class="modal">
       <h3>💳 Karta hisobini to‘ldirish</h3>
@@ -919,30 +927,46 @@
       document.getElementById("themeBtn").textContent = next === "dark" ? "☀️" : "🌙";
     }
 
-    // Kirish oynasida ro'yxatdan o'tgan foydalanuvchi uchun Reg qismini yashirish
+    // Mahalliy PIN imzosi (server qayta ishga tushganda avtomatik sinxronlash uchun)
+    async function computePinSig(phone, pin) {
+      const raw = `${phone.trim()}:${pin.trim()}`;
+      if (window.crypto && window.crypto.subtle) {
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+        return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+      }
+      return btoa(unescape(encodeURIComponent(raw)));
+    }
+
+    // Bir marta ro'yxatdan o'tgandan so'ng ism, familiya, telefon va reg oynasini yashirib, faqat PIN qoldirish
     function initAuthScreenState() {
       const isRegistered = localStorage.getItem("yb_registered") === "true";
       const savedPhone = localStorage.getItem("yb_saved_phone");
-      const savedName = localStorage.getItem("yb_saved_name");
 
       if (isRegistered && savedPhone) {
         document.getElementById("authTabsBox").style.display = "none";
         document.getElementById("registerForm").style.display = "none";
         document.getElementById("loginForm").style.display = "flex";
-        document.getElementById("loginPhone").value = savedPhone;
+        document.getElementById("loginPhoneGroup").style.display = "none";
         document.getElementById("demoLoginBtn").style.display = "none";
         document.getElementById("showRegLink").style.display = "block";
-        if (savedName) {
-          document.getElementById("welcomeBackBanner").style.display = "block";
-          document.getElementById("savedUserNameText").textContent = savedName;
-        }
+        document.getElementById("loginPinLabel").style.textAlign = "center";
+        document.getElementById("loginPinLabel").textContent = "Kirish PIN-kodini tering:";
+        document.getElementById("loginPhone").value = savedPhone;
+      } else {
+        document.getElementById("authTabsBox").style.display = "grid";
+        document.getElementById("loginPhoneGroup").style.display = "flex";
+        document.getElementById("demoLoginBtn").style.display = "block";
+        document.getElementById("showRegLink").style.display = "none";
+        document.getElementById("loginPinLabel").style.textAlign = "left";
+        document.getElementById("loginPinLabel").textContent = "4 xonali PIN-kod:";
       }
     }
     initAuthScreenState();
 
     function unlockRegistrationTab() {
-      document.getElementById("authTabsBox").style.display = "grid";
-      document.getElementById("showRegLink").style.display = "none";
+      localStorage.removeItem("yb_registered");
+      localStorage.removeItem("yb_pin_sig");
+      initAuthScreenState();
       switchAuthMode("register");
     }
 
@@ -959,7 +983,7 @@
       submitLogin();
     }
 
-    // Haqiqiy O'zbekcha Neural TTS (edge-tts /api/tts orqali)
+    // Haqiqiy O'zbekcha Neural TTS
     function numberToUzbekWords(num) {
       if (num === 0) return "nol";
       const ones = ["", "bir", "ikki", "uch", "to'rt", "besh", "olti", "yetti", "sakkiz", "to'qqiz"];
@@ -1006,21 +1030,16 @@
       player.play().catch(() => {});
     }
 
-    // Telegram Mini App foydalanuvchisini avtomatik aniqlash
+    // Telegram Mini App foydalanuvchisini aniqlash
     const tgWebApp = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
     let detectedTgUserId = "";
     if (tgWebApp && tgWebApp.initData) {
       tgWebApp.ready();
       tgWebApp.expand();
       const tgUser = tgWebApp.initDataUnsafe && tgWebApp.initDataUnsafe.user;
-      if (tgUser) {
-        if (tgUser.id) {
-          detectedTgUserId = String(tgUser.id);
-          document.getElementById("linkSelfTgBtn").style.display = "block";
-        }
-        if (tgUser.first_name) {
-          document.getElementById("authSubtitle").textContent = `✈️ Telegram Mini App • Salom, ${tgUser.first_name}!`;
-        }
+      if (tgUser && tgUser.id) {
+        detectedTgUserId = String(tgUser.id);
+        document.getElementById("linkSelfTgBtn").style.display = "block";
       }
     }
 
@@ -1035,6 +1054,7 @@
       if (res.status === 401 && url !== "/api/login" && url !== "/api/register") {
         authToken = null;
         document.getElementById("floatingAiBtn").classList.add("hidden");
+        initAuthScreenState();
         document.getElementById("authScreen").classList.remove("hidden");
         throw new Error(data.detail || "Sessiya tugadi");
       }
@@ -1042,39 +1062,87 @@
       return data;
     }
 
-    function onLoginSuccess(res) {
+    async function onLoginSuccess(res, pinUsed) {
       authToken = res.token;
-      if (res.phone) localStorage.setItem("yb_saved_phone", res.phone);
-      if (res.full_name) localStorage.setItem("yb_saved_name", res.full_name);
+      const finalPhone = res.phone || localStorage.getItem("yb_saved_phone") || "";
+      const finalName = res.full_name || localStorage.getItem("yb_saved_name") || "Mijoz";
+
+      localStorage.setItem("yb_registered", "true");
+      if (finalPhone) localStorage.setItem("yb_saved_phone", finalPhone);
+      if (finalName) localStorage.setItem("yb_saved_name", finalName);
+      if (finalPhone && pinUsed) {
+        const sig = await computePinSig(finalPhone, pinUsed);
+        localStorage.setItem("yb_pin_sig", sig);
+      }
+
       document.getElementById("authScreen").classList.add("hidden");
       document.getElementById("floatingAiBtn").classList.remove("hidden");
     }
 
     async function submitLogin() {
-      const phone = document.getElementById("loginPhone").value.trim();
-      const pin = document.getElementById("loginPin").value.trim();
+      const isPinOnly = localStorage.getItem("yb_registered") === "true" && Boolean(localStorage.getItem("yb_saved_phone"));
+      const phone = isPinOnly
+        ? localStorage.getItem("yb_saved_phone").trim()
+        : document.getElementById("loginPhone").value.trim();
+      const pin = document.getElementById("loginPin").value.replace(/\D/g, "").trim();
       const errEl = document.getElementById("loginError");
+      const btn = document.getElementById("loginSubmitBtn");
       errEl.textContent = "";
+
+      if (pin.length !== 4) {
+        errEl.textContent = "4 xonali PIN-kodni kiriting";
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Tekshirilmoqda...";
       try {
         const res = await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ phone, pin }) });
         document.getElementById("loginPin").value = "";
-        onLoginSuccess(res);
+        await onLoginSuccess(res, pin);
         await loadState();
       } catch (err) {
-        errEl.textContent = err.message;
+        if (err.message === "USER_NOT_FOUND") {
+          const savedSig = localStorage.getItem("yb_pin_sig");
+          const enteredSig = await computePinSig(phone, pin);
+          if (isPinOnly && savedSig && savedSig === enteredSig) {
+            try {
+              const savedName = localStorage.getItem("yb_saved_name") || "Mijoz";
+              const regRes = await apiFetch("/api/register", {
+                method: "POST",
+                body: JSON.stringify({ full_name: savedName, phone, pin })
+              });
+              document.getElementById("loginPin").value = "";
+              await onLoginSuccess(regRes, pin);
+              await loadState();
+              return;
+            } catch (syncErr) {
+              errEl.textContent = syncErr.message;
+            }
+          } else if (isPinOnly && savedSig && savedSig !== enteredSig) {
+            errEl.textContent = "PIN-kod noto'g'ri!";
+          } else {
+            errEl.textContent = "Bu raqam ro'yxatdan o'tmagan. Avval ro'yxatdan o'ting.";
+          }
+        } else {
+          errEl.textContent = err.message;
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Kirish";
       }
     }
 
     async function submitRegister() {
       const full_name = document.getElementById("regName").value.trim();
       const phone = document.getElementById("regPhone").value.trim();
-      const pin = document.getElementById("regPin").value.trim();
+      const pin = document.getElementById("regPin").value.replace(/\D/g, "").trim();
       const errEl = document.getElementById("regError");
       errEl.textContent = "";
       try {
         const res = await apiFetch("/api/register", { method: "POST", body: JSON.stringify({ full_name, phone, pin }) });
-        localStorage.setItem("yb_registered", "true");
-        onLoginSuccess(res);
+        document.getElementById("regPin").value = "";
+        await onLoginSuccess(res, pin);
         initAuthScreenState();
         await loadState();
       } catch (err) {
@@ -1087,6 +1155,8 @@
         try { await fetch("/api/logout", { method: "POST", headers: { "X-Token": authToken } }); } catch (e) {}
       }
       authToken = null;
+      document.getElementById("loginPin").value = "";
+      document.getElementById("loginError").textContent = "";
       document.getElementById("floatingAiBtn").classList.add("hidden");
       initAuthScreenState();
       document.getElementById("authScreen").classList.remove("hidden");
@@ -1205,7 +1275,6 @@
       document.getElementById("certHolderInput").value = u.full_name || "";
     }
 
-    // Karta hisobini to'ldirish modali (O'z kartasidan yoki Sinov)
     function openTopupModal(cardId) {
       topupTargetCardId = cardId;
       const target = state.cards.find(c => c.id === cardId);
@@ -1554,6 +1623,7 @@
     async function saveProfileSettings() {
       try {
         const lim = parseInt(document.getElementById("profTransferLimit").value, 10);
+        const newPinVal = document.getElementById("profNewPin").value.replace(/\D/g, "").trim();
         await apiFetch("/api/settings", {
           method: "POST",
           body: JSON.stringify({
@@ -1564,9 +1634,14 @@
             transfer_limit: isNaN(lim) ? 500000 : lim,
             tg_bot_token: document.getElementById("profTgToken").value.trim(),
             tg_chat_id: document.getElementById("profTgChatId").value.trim(),
-            new_pin: document.getElementById("profNewPin").value.trim() || null
+            new_pin: newPinVal || null
           })
         });
+        const savedPhone = localStorage.getItem("yb_saved_phone");
+        if (newPinVal && savedPhone) {
+          const sig = await computePinSig(savedPhone, newPinVal);
+          localStorage.setItem("yb_pin_sig", sig);
+        }
         document.getElementById("profNewPin").value = "";
         await loadState();
         alert("Sozlamalar muvaffaqiyatli saqlandi!");

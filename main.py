@@ -373,7 +373,6 @@ def init_db():
             except sqlite3.OperationalError:
                 pass
 
-        # Eski ochiq karta raqamlarini AES-256 shifrlashga o'tkazish
         legacy_rows = conn.execute(
             "SELECT id, card_digits FROM user_cards WHERE card_digits != '' AND card_digits != 'ENCRYPTED'"
         ).fetchall()
@@ -689,13 +688,14 @@ def register_user(data: RegisterReq, request: Request):
     if len(digits) < 9:
         raise HTTPException(status_code=400, detail="Telefon raqamini to'g'ri kiriting (masalan: 90 123 45 67)")
 
-    if len(data.pin) != 4 or not data.pin.isdigit():
+    pin_clean = "".join(ch for ch in data.pin if ch.isdigit())
+    if len(pin_clean) != 4:
         raise HTTPException(status_code=400, detail="PIN-kod aniq 4 ta raqam bo'lishi kerak")
-    if data.pin in WEAK_PINS:
+    if pin_clean in WEAK_PINS:
         raise HTTPException(status_code=400, detail="Juda oddiy PIN (1234, 1111) mumkin emas! Boshqa kod tanlang.")
 
     salt = secrets.token_hex(16)
-    pin_h = hash_pin(data.pin, salt)
+    pin_h = hash_pin(pin_clean, salt)
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
     with tx_lock, get_db() as conn:
@@ -751,21 +751,24 @@ def login_user(data: LoginReq, request: Request):
         raise HTTPException(status_code=429, detail=f"Tizim bloklangan. {rem} soniya kuting.")
 
     phone = normalize_phone(data.phone)
+    pin_clean = "".join(ch for ch in data.pin if ch.isdigit())
+
     with get_db() as conn:
         user = conn.execute("SELECT * FROM users WHERE phone = ?", (phone,)).fetchone()
 
-    if not user or not verify_pin(data.pin, user["pin_salt"], user["pin_hash"]):
+    if not user:
+        raise HTTPException(status_code=404, detail="USER_NOT_FOUND")
+
+    if not verify_pin(pin_clean, user["pin_salt"], user["pin_hash"]):
         fail_info["count"] += 1
         if fail_info["count"] >= 3:
             fail_info["locked_until"] = now + 30
-            if user:
-                log_audit(user["id"], "Tizim bloklandi", "3 marta xato PIN terildi (30s blok)", client_ip, "danger")
+            log_audit(user["id"], "Tizim bloklandi", "3 marta xato PIN terildi (30s blok)", client_ip, "danger")
             raise HTTPException(status_code=429, detail="3 marta xato terildi. 30 soniya kuting.")
-        if user:
-            log_audit(user["id"], "Xato PIN urinishi", f"Noto'g'ri kod ({fail_info['count']}/3)", client_ip, "warning")
+        log_audit(user["id"], "Xato PIN urinishi", f"Noto'g'ri kod ({fail_info['count']}/3)", client_ip, "warning")
         raise HTTPException(
             status_code=401,
-            detail=f"Telefon yoki PIN-kod noto'g'ri! Qolgan urinish: {3 - fail_info['count']}",
+            detail=f"PIN-kod noto'g'ri! Qolgan urinish: {3 - fail_info['count']}",
         )
 
     fail_info["count"] = 0
@@ -1024,7 +1027,7 @@ def delete_card(card_id: int, request: Request, x_token: Optional[str] = Header(
     return {"ok": True}
 
 
-# --- O'tkazmalar (P2P) va To'lovlar (Atomar tranzaksiya + Komissiya + Keshbek) ---
+# --- O'tkazmalar (P2P) va To'lovlar ---
 
 def execute_transfer_db(uid: int, from_card_id: int, to_card: str, amount: int, client_ip: str):
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
@@ -1522,13 +1525,14 @@ def update_settings(data: SettingsReq, request: Request, x_token: Optional[str] 
             ),
         )
         if data.new_pin:
-            if len(data.new_pin) != 4 or not data.new_pin.isdigit():
+            pin_clean = "".join(ch for ch in data.new_pin if ch.isdigit())
+            if len(pin_clean) != 4:
                 raise HTTPException(status_code=400, detail="PIN aniq 4 raqam bo'lishi kerak")
-            if data.new_pin in WEAK_PINS:
+            if pin_clean in WEAK_PINS:
                 raise HTTPException(status_code=400, detail="Juda oddiy PIN (1111, 1234) mumkin emas!")
             conn.execute(
                 "UPDATE users SET pin_hash = ? WHERE id = ?",
-                (hash_pin(data.new_pin, existing["pin_salt"]), uid),
+                (hash_pin(pin_clean, existing["pin_salt"]), uid),
             )
             pin_changed = True
 
